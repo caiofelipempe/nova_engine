@@ -1,6 +1,7 @@
 // Trigonometry of binary angles (nova/math/Trig.h). Run: ctest --preset ... or NovaTrigTests.exe
 #include <nova/math/Trig.h>
 
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -24,7 +25,7 @@ void check(bool cond, const char* expr, const char* file, int line) {
 #define CHECK(x) check((x), #x, __FILE__, __LINE__)
 
 const Unit kOne = Unit(1), kZero = Unit(0);
-constexpr u64 kTrigHash = 0x4d76101d743a0aeaull; // recorded: see sameBitsEverywhere()
+constexpr u64 kTrigHash = 0x171d2a8b557dae28ull; // recorded: see sameBitsEverywhere()
 
 void quarterTurns() {
     // Exact at every multiple of 90°: the quadrant comes from the bits, not from π.
@@ -102,6 +103,17 @@ void symmetries() {
         half &= sin(a + Angle::half()) == -sin(a) && cos(a + Angle::half()) == -cos(a);
     }
     CHECK(odd && mirror && half);
+    // sinQ62 (one series, for slerp) gives the bits of sinCosQ62, also at every octant boundary.
+    bool sameSine = true;
+    auto sameAt = [&sameSine](u32 raw) {
+        i64 s, c;
+        detail::sinCosQ62(Angle::fromRaw(raw), s, c);
+        sameSine &= detail::sinQ62(Angle::fromRaw(raw)) == s;
+    };
+    for (u32 k = 0; k < 8; ++k)
+        for (u32 d : {0u, 1u, 2u, 0xFFFFFFFFu, 0xFFFFFFFEu}) sameAt((k << 29) + d);
+    for (int i = 0; i < 100000; ++i) sameAt(static_cast<u32>(rng()));
+    CHECK(sameSine);
     // The diagonals and the axes of atan2 are exact, in every format.
     CHECK(atan2(Unit(0.5), Unit(0.5)) == Angle::fromDegrees(45) && atan2(Length(-3), Length(3)) == Angle::fromDegrees(-45));
     CHECK(atan2(Length(0), Length(5)) == Angle() && atan2(Length(-5), Length(0)) == Angle::fromDegrees(-90));
@@ -143,10 +155,44 @@ void sameBitsEverywhere() {
         mix(static_cast<u32>(sin(ang).raw_value()));
         mix(static_cast<u32>(cos(ang).raw_value()));
         mix(atan2(sin(ang), cos(ang)).raw());
-        mix(asin(fromRaw<Unit>(static_cast<i32>(a >> 1) - (1 << 30))).raw());
+        const Unit v = fromRaw<Unit>(static_cast<i32>(a >> 1) - (1 << 30));
+        mix(asin(v).raw());
+        mix(acos(v).raw());
+        mix(std::bit_cast<u32>(tan(ang)));
+        // From doubles (toEuler, lookAt): any size, through their bits.
+        const f64 y = std::ldexp(static_cast<f64>(static_cast<i32>(a)), static_cast<int>(a % 61) - 30);
+        const f64 x = static_cast<f64>(static_cast<i32>(a * 2654435761u)) / 3.0;
+        mix(detail::atan2D(y, x).raw());
+        mix(detail::asinD(static_cast<f64>(static_cast<i32>(a)) / 2147483648.0).raw());
     }
     std::printf("  trig hash: %016llx\n", static_cast<unsigned long long>(h));
     CHECK(h == kTrigHash);
+}
+
+// The constexpr path (portable 128-bit helpers, digit-by-digit square root) against the runtime one
+// (compiler intrinsics, a corrected double estimate): the same bits.
+constexpr u64 portableHash(bool) {
+    u64 h = 1469598103934665603ull;
+    u32 a = 0x12345678u;
+    for (int i = 0; i < 48; ++i) { // the compiler limits constexpr steps
+        a = a * 1664525u + 1013904223u;
+        const Angle ang = Angle::fromRaw(a);
+        const Unit v = fromRaw<Unit>(static_cast<i32>(a >> 1) - (1 << 30));
+        h = (h ^ static_cast<u32>(sin(ang).raw_value())) * 1099511628211ull;
+        h = (h ^ static_cast<u32>(cos(ang).raw_value())) * 1099511628211ull;
+        h = (h ^ atan2(sin(ang), cos(ang)).raw()) * 1099511628211ull;
+        h = (h ^ asin(v).raw()) * 1099511628211ull;
+        h = (h ^ acos(v).raw()) * 1099511628211ull;
+        h = (h ^ static_cast<u64>(detail::divShiftRound(static_cast<i64>(a) << 20, (i64(a) | 1) << 22, 30))) * 1099511628211ull;
+        h = (h ^ detail::isqrtRound((static_cast<u64>(a) << 30) | a)) * 1099511628211ull;
+    }
+    return h;
+}
+
+void portablePath() {
+    constexpr u64 atCompileTime = portableHash(true);
+    volatile bool runtime = true; // not a constant: the runtime path
+    CHECK(portableHash(runtime) == atCompileTime);
 }
 
 void roots() {
@@ -165,6 +211,7 @@ int main() {
         {"exact symmetries, axes and diagonals", symmetries},
         {"atan2 / asin / acos against the standard library", inversesAgainstStd},
         {"the same bits everywhere (reference hash)", sameBitsEverywhere},
+        {"compile-time (portable) and runtime paths agree", portablePath},
         {"square roots", roots},
     };
     for (auto& [name, fn] : tests) {

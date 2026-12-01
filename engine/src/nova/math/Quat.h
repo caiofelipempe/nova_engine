@@ -266,11 +266,9 @@ QuatT<T> slerp(const QuatT<T>& a, const QuatT<T>& b, Unit t) {
     if (cosAngle.raw_value() > kNlerpAbove) return nlerp(a, to, t); // nearly equal: nlerp is exact enough
     const i64 angle = acos(cosAngle).raw(); // (0°, 90°]
     const i64 tr = t.raw_value(), one = i64(1) << fractionBits<Unit>;
-    i64 s, c;
-    detail::sinCosQ62(Angle::fromRaw(static_cast<u32>(angle)), s, c);
+    const i64 s = detail::sinQ62(Angle::fromRaw(static_cast<u32>(angle)));
     auto weight = [&](i64 part) { // sin(part·θ) / sin θ in Q1.30, part in Q1.30
-        i64 sp, cp;
-        detail::sinCosQ62(Angle::fromRaw(static_cast<u32>(detail::roundShift<int(fractionBits<Unit>)>(angle * part))), sp, cp);
+        const i64 sp = detail::sinQ62(Angle::fromRaw(static_cast<u32>(detail::roundShift<int(fractionBits<Unit>)>(angle * part))));
         return fromRaw<Unit>(detail::divShiftRound(sp, s, int(fractionBits<Unit>)));
     };
     const Unit wa = weight(one - tr), wb = weight(tr);

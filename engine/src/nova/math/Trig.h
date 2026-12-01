@@ -14,21 +14,63 @@
 ///   to the first octant first, so the axes and the diagonals are exact.
 ///
 /// The constants (π/2 and the CORDIC table) were computed with exact integer arithmetic.
+///
+/// Speed: the 128-bit products and divisions use the compiler's own (`unsigned __int128`, or the
+/// MSVC x64 intrinsics) and the integer square root starts from a double estimate; each is exact,
+/// so the portable versions (taken in constant evaluation, tested against these) give the same bits.
 
 #include "nova/math/Scalar.h"
 
+#include <bit>
 #include <cmath>
+#include <type_traits>
+
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+#include <intrin.h>
+#define NOVA_TRIG_MSVC_X64 1
+#else
+#define NOVA_TRIG_MSVC_X64 0
+#endif
 
 namespace nova {
 
 namespace detail {
 
-/// @brief High 64 bits of the 128-bit product a·b (portable: four 32-bit products).
+// 128-bit helpers: the compiler's own (unsigned __int128, or the MSVC x64 intrinsics) where there is
+// one, else a portable version. Every path gives the same exact integer result.
+
+/// @brief High 64 bits of the 128-bit product a·b.
 constexpr u64 mulHi64(u64 a, u64 b) {
+#if defined(__SIZEOF_INT128__)
+    return static_cast<u64>((static_cast<unsigned __int128>(a) * b) >> 64);
+#else
+#if NOVA_TRIG_MSVC_X64
+    if (!std::is_constant_evaluated()) return __umulh(a, b);
+#endif
     const u64 aL = a & 0xFFFFFFFFu, aH = a >> 32, bL = b & 0xFFFFFFFFu, bH = b >> 32;
     const u64 ll = aL * bL, lh = aL * bH, hl = aH * bL, hh = aH * bH;
     const u64 mid = (ll >> 32) + (lh & 0xFFFFFFFFu) + (hl & 0xFFFFFFFFu);
     return hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+#endif
+}
+/// @brief ⌊a·2^shift / b⌋ for a < 2⁶³, b > 0, 0 < shift < 64; the quotient must fit in 64 bits.
+constexpr u64 divShifted(u64 a, int shift, u64 b) {
+#if defined(__SIZEOF_INT128__)
+    return static_cast<u64>((static_cast<unsigned __int128>(a) << shift) / b);
+#else
+#if NOVA_TRIG_MSVC_X64
+    if (!std::is_constant_evaluated()) {
+        u64 rem;
+        return _udiv128(a >> (64 - shift), a << shift, b, &rem);
+    }
+#endif
+    u64 q = a / b, r = a % b; // long division, a bit at a time
+    for (int i = 0; i < shift; ++i) {
+        r <<= 1, q <<= 1;
+        if (r >= b) r -= b, q |= 1;
+    }
+    return q;
+#endif
 }
 /// @brief a·b in Q1.63 (both in [0, 2)), truncated.
 constexpr u64 mulQ63(u64 a, u64 b) {
@@ -38,19 +80,39 @@ constexpr u64 mulQ63(u64 a, u64 b) {
 
 constexpr u64 kOneQ63 = u64(1) << 63;
 constexpr u64 kHalfPiQ63 = 0xC90FDAA22168C235u; ///< π/2 in Q1.63, rounded.
+constexpr u64 recipQ63(u64 d) { return (kOneQ63 + d / 2) / d; } ///< 1/d in Q1.63, rounded.
 
-/// @brief sin and cos of an angle of the first octant, `x` in [0, 2²⁹] quarter turns × 2⁻³⁰, in Q1.63.
-constexpr void sinCosOctantQ63(u32 x, u64& s, u64& c) {
-    const u64 z = mulQ63(static_cast<u64>(x) << 33, kHalfPiQ63); // radians, [0, π/4]
-    const u64 z2 = mulQ63(z, z);
-    // sin z = z (1 − z²/(2·3) (1 − z²/(4·5) (…))), through z¹³; every factor is in [0, 1].
+/// @brief 1/((2k)(2k+1)) and 1/((2k−1)(2k)), the factors of the nested sin and cos series, deepest first.
+inline constexpr u64 kSinFactors[] = {recipQ63(12 * 13), recipQ63(10 * 11), recipQ63(8 * 9),
+                                      recipQ63(6 * 7),   recipQ63(4 * 5),   recipQ63(2 * 3)};
+inline constexpr u64 kCosFactors[] = {recipQ63(13 * 14), recipQ63(11 * 12), recipQ63(9 * 10), recipQ63(7 * 8),
+                                      recipQ63(5 * 6),   recipQ63(3 * 4),   recipQ63(1 * 2)};
+
+/// @brief Radians² of an angle of the first octant, `x` in [0, 2²⁹] quarter turns × 2⁻³⁰, and
+///        the radians themselves, in Q1.63.
+constexpr u64 octantRadiansQ63(u32 x, u64& z2) {
+    const u64 z = mulQ63(static_cast<u64>(x) << 33, kHalfPiQ63); // [0, π/4]
+    z2 = mulQ63(z, z);
+    return z;
+}
+/// @brief sin z = z (1 − z²/(2·3) (1 − z²/(4·5) (…))), through z¹³; every factor is in [0, 1].
+constexpr u64 sinSeriesQ63(u64 z, u64 z2) {
     u64 r = kOneQ63;
-    for (u64 d : {12u * 13u, 10u * 11u, 8u * 9u, 6u * 7u, 4u * 5u, 2u * 3u}) r = kOneQ63 - mulQ63(z2, r) / d;
-    s = mulQ63(z, r);
-    // cos z = 1 − z²/(1·2) (1 − z²/(3·4) (…)), through z¹⁴.
-    r = kOneQ63;
-    for (u64 d : {13u * 14u, 11u * 12u, 9u * 10u, 7u * 8u, 5u * 6u, 3u * 4u, 1u * 2u}) r = kOneQ63 - mulQ63(z2, r) / d;
-    c = r;
+    for (u64 f : kSinFactors) r = kOneQ63 - mulQ63(mulQ63(z2, r), f);
+    return mulQ63(z, r);
+}
+/// @brief cos z = 1 − z²/(1·2) (1 − z²/(3·4) (…)), through z¹⁴. 1/2 is exact: cos 0 is exactly 1.
+constexpr u64 cosSeriesQ63(u64 z2) {
+    u64 r = kOneQ63;
+    for (u64 f : kCosFactors) r = kOneQ63 - mulQ63(mulQ63(z2, r), f);
+    return r;
+}
+/// @brief sin and cos of an angle of the first octant, `x` in [0, 2²⁹], in Q1.63.
+constexpr void sinCosOctantQ63(u32 x, u64& s, u64& c) {
+    u64 z2 = 0;
+    const u64 z = octantRadiansQ63(x, z2);
+    s = sinSeriesQ63(z, z2);
+    c = cosSeriesQ63(z2);
 }
 
 /// @brief sin and cos of any angle, signed, in Q2.62 (exact at multiples of 90° and 45° apart).
@@ -72,18 +134,28 @@ constexpr void sinCosQ62(Angle a, i64& s, i64& c) {
     }
 }
 
-/// @brief n·2^bits / d rounded to nearest (ties away from zero), d > 0, by long division: no
-///        128-bit type. The quotient must fit in 62 bits.
+/// @brief n·2^bits / d rounded to nearest (ties away from zero), d > 0, |n| < 2⁶³, bits < 63; the
+///        quotient must fit in 62 bits.
 constexpr i64 divShiftRound(i64 n, i64 d, int bits) {
     const bool neg = n < 0;
-    const u64 a = neg ? 0 - static_cast<u64>(n) : static_cast<u64>(n), b = static_cast<u64>(d);
-    u64 q = a / b, r = a % b;
-    for (int i = 0; i <= bits; ++i) { // one bit more than asked, for the rounding
-        r <<= 1, q <<= 1;
-        if (r >= b) r -= b, q |= 1;
-    }
-    q = (q + 1) >> 1;
+    const u64 a = neg ? 0 - static_cast<u64>(n) : static_cast<u64>(n);
+    const u64 q = (divShifted(a, bits + 1, static_cast<u64>(d)) + 1) >> 1; // one bit more, for the rounding
     return neg ? -static_cast<i64>(q) : static_cast<i64>(q);
+}
+
+/// @brief sin of any angle, signed, in Q2.62: the same bits as sinCosQ62(), one series instead of two.
+constexpr i64 sinQ62(Angle a) {
+    const u32 quadrant = a.raw() >> 30;
+    u32 x = a.raw() & 0x3FFFFFFFu;
+    if (quadrant & 1) x = (u32(1) << 30) - x; // quadrants 1 and 3 read the quarter backwards
+    // The first octant takes the sine series; the second mirrors it: cos(90° − x). The octant
+    // boundary (45°) goes the way sinCosQ62() takes it, which reads the quarter forwards.
+    // (x = 2³⁰ is 90° itself: z² of 0 gives the cosine series 1, exactly.)
+    const bool mirrored = (quadrant & 1) ? x >= (u32(1) << 29) : x > (u32(1) << 29);
+    u64 z2 = 0;
+    const u64 z = octantRadiansQ63(mirrored ? (u32(1) << 30) - x : x, z2);
+    const i64 v = static_cast<i64>(((mirrored ? cosSeriesQ63(z2) : sinSeriesQ63(z, z2)) + 1) >> 1);
+    return quadrant >= 2 ? -v : v;
 }
 
 /// @brief A Q2.62 value rounded to Unit (Q1.30).
@@ -97,11 +169,7 @@ inline constexpr i64 kCordicAtan[] = {
     10430,        5215,        2608,        1304,        652,         326,        163,        81,
     41,           20,          10,          5,           3,           1};
 
-constexpr int bitLength(u64 v) {
-    int n = 0;
-    while (v) ++n, v >>= 1;
-    return n;
-}
+constexpr int bitLength(u64 v) { return static_cast<int>(std::bit_width(v)); }
 constexpr u64 shiftBy(u64 v, int shift) { // left for shift > 0, right otherwise (0 past 63)
     return shift >= 0 ? v << shift : shift <= -64 ? 0 : v >> -shift;
 }
@@ -129,12 +197,12 @@ constexpr Angle atan2Raw(i64 y, int fy, i64 x, int fx) {
     } else {
         i64 cx = static_cast<i64>(ax), cy = static_cast<i64>(ay), z = 0;
         for (int i = 0; i < static_cast<int>(sizeof(kCordicAtan) / sizeof(kCordicAtan[0])); ++i) {
-            const i64 dx = cy >> i, dy = cx >> i;
-            if (cy >= 0) {
-                cx += dx, cy -= dy, z += kCordicAtan[i];
-            } else {
-                cx -= dx, cy += dy, z -= kCordicAtan[i];
-            }
+            // Turn towards y = 0: clockwise while y ≥ 0. Without branches (they would be random):
+            // m is 0 or −1, and (v ^ m) − m is v or −v.
+            const i64 m = cy >> 63, dx = cy >> i, dy = cx >> i;
+            cx += (dx ^ m) - m;
+            cy -= (dy ^ m) - m;
+            z += (kCordicAtan[i] ^ m) - m;
         }
         angle = z <= 0 ? 0 : static_cast<u32>((z + 128) >> 8);
     }
@@ -144,20 +212,29 @@ constexpr Angle atan2Raw(i64 y, int fy, i64 x, int fx) {
     return Angle::fromRaw(angle);
 }
 
-/// @brief ⌊√v⌉: the integer square root, rounded to the nearest.
+/// @brief ⌊√v⌉: the integer square root, rounded to the nearest, for v ≤ 2⁶².
 constexpr u64 isqrtRound(u64 v) {
-    u64 r = 0, bit = u64(1) << 62;
-    while (bit > v) bit >>= 2;
-    while (bit) {
-        if (v >= r + bit) {
-            v -= r + bit;
-            r = (r >> 1) + bit;
-        } else {
-            r >>= 1;
+    u64 r = 0;
+    if (std::is_constant_evaluated()) {
+        u64 bit = u64(1) << 62, n = v;
+        while (bit > n) bit >>= 2;
+        while (bit) { // digit by digit
+            if (n >= r + bit) {
+                n -= r + bit;
+                r = (r >> 1) + bit;
+            } else {
+                r >>= 1;
+            }
+            bit >>= 2;
         }
-        bit >>= 2;
+    } else {
+        // An estimate in double, then corrected to the exact floor: the result does not depend
+        // on how the estimate was rounded.
+        r = static_cast<u64>(std::sqrt(static_cast<f64>(v)));
+        while (r * r > v) --r;
+        while ((r + 1) * (r + 1) <= v) ++r;
     }
-    return v > r ? r + 1 : r; // v is now n − r²: past r + ½ when it exceeds r
+    return v - r * r > r ? r + 1 : r; // past r + ½ when v − r² exceeds r
 }
 
 /// @brief asin (`cosine` false) or acos of raw·2^−f, clamped to [−1, 1].
