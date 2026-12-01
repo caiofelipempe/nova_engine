@@ -183,8 +183,10 @@ public:
     bool isInteracting() const override { return m_stroke.active(); }
 
     void onViewport(EditorContext& ctx, const ViewportState& vp) override {
+        nova::editor::PickOptions options;
+        options.view = nova::editor::PickView::of(ctx.renderer(), vp.camera); // as the image shows it
         auto hit = nova::editor::pick(ctx.scene(), [&](auto m) { return ctx.renderer().meshData(m); },
-                                      vp.rayOrigin, vp.rayDirection);
+                                      vp.rayOrigin, vp.rayDirection, options);
         if (vp.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) m_stroke = ctx.beginCreation("Paint");
         if (m_stroke.active() && hit) { /* criar entidades em hit->point, alinhadas a hit->normal */ }
         if (m_stroke.active() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_stroke.commit(); // 1 passo de undo
@@ -198,7 +200,7 @@ private:
 ```
 
 - `ViewportState`: retângulo da imagem, mouse, câmera e **raio do mouse no mundo** (`rayOrigin`, `rayDirection`).
-- `nova::editor::pick(...)`: entidade sob um raio (triângulos exatos das malhas; esfera pequena para luzes/câmeras), com `PickOptions::ignore`.
+- `nova::editor::pick(...)`: entidade sob um raio (triângulos exatos das malhas; esfera pequena para luzes/câmeras), com `PickOptions::ignore`. Com `PickOptions::view = PickView::of(ctx.renderer(), vp.camera)`, escolhe as cópias do mundo circular como a imagem as mostra: nas emendas e nas voltas extras.
 - Ferramentas embutidas: **Move (W)**, **Rotate (E)**, **Scale (R)** — gizmo que move toda a seleção. Exemplo completo de pincel: `PaintTargetsTool` em [editor/app/ExamplePlugin.cpp](../editor/app/ExamplePlugin.cpp).
 
 ### Undo / redo

@@ -557,10 +557,16 @@ Substitui o toro fixo de 16 km (a volta pelo estouro do `int32`) e as bordas `Ba
 - Layouts, nos dois builds: `FrameData::wrapSize`, `DrawPush::indices` e
   `InstanceData::extra.yzw` (o centro da volta da cópia). A versão do cache de shaders subiu.
 - **Limites:**
-  - no modo `Triangle`, a sombra por ray tracing (BLAS por objeto) e o picking seguem a origem da
-    malha;
+  - no modo `Triangle`, a sombra por ray tracing (BLAS por objeto) segue a origem da malha;
   - no modo `Split`, as sombras por ray tracing usam cada objeto inteiro, como no modo `Object` (as cópias do recorte ficam fora do TLAS);
   - padrões de `s.worldPos` só são contínuos através da emenda quando o período divide L.
+- **Picking:** o editor escolhe o que a imagem mostra. `PickOptions::view` leva a câmera e as opções
+  com que a imagem foi desenhada (`drawnWrapOptions(renderer, ...)`), e o picking passa pelo mesmo
+  `expandWrapInstances` do renderer. Cada cópia é testada como o shader a põe: no `Triangle`, cada
+  triângulo na volta do seu centróide; no `Split` e no `Crop`, só o que fica dentro da volta da
+  cópia (o que foi cortado não é escolhido, e um triângulo atrás dele pode ser). As voltas extras
+  também são escolhidas. Clicar em qualquer cópia seleciona a entidade, e `PickHit::point` é o
+  ponto no mundo. Luzes, câmeras e entidades sem malha seguem na cópia mais próxima da câmera.
 - Conferido em GPU (AMD, validação Vulkan ligada) no cenário "Tiny circular world": os três modos e
   as voltas extras desenham sem erro.
 

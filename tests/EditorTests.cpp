@@ -552,6 +552,82 @@ void picking() {
     CHECK(!pick(f.scene, meshes, {0, 0, 0}, {0, 1, 0}));
 }
 
+// Picking what the image shows in a circular world of 48 m: copies across a seam (per triangle,
+// split, crop) and in further laps; each copy picks its entity.
+void pickingWrapCopies() {
+    Fixture f;
+    f.scene.setWorldSize(WorldSize::cube(48.0));
+    f.scene.activateWorld();
+    const MeshData cube = MeshData::cube();
+    // Two quads facing +Z across the X seam (24 m from a camera at the origin): x 20..23 and 25..28.
+    MeshData bar;
+    for (f32 x0 : {20.0f, 25.0f}) {
+        const u32 base = static_cast<u32>(bar.vertices.size());
+        for (glm::vec2 c : {glm::vec2(0, -1), glm::vec2(3, -1), glm::vec2(3, 1), glm::vec2(0, 1)}) {
+            Vertex v;
+            v.position = {x0 + c.x, c.y, 0.0f};
+            v.normal = {0, 0, 1};
+            bar.vertices.push_back(v);
+        }
+        for (u32 i : {0u, 1u, 2u, 0u, 2u, 3u}) bar.indices.push_back(base + i);
+    }
+    MeshLookup meshes = [&](MeshHandle h) { return h.id == 1 ? &cube : h.id == 2 ? &bar : nullptr; };
+
+    Entity box = f.scene.createEntity("Box");
+    box.transform().position = {2, 0, -5};
+    box.add<MeshComponent>(MeshHandle{1});
+    Entity across = f.scene.createEntity("Across");
+    across.transform().position = {0, 0, -5};
+    across.add<MeshComponent>(MeshHandle{2});
+
+    PickView view;
+    view.camera = CameraData::relativeLookAt(GlobalPosition(), {0, 0, -1}, 1.2f, 1.0f, 0.1f, 300.0f);
+    view.wrap.repeatAxes = {true, false, true};
+    PickOptions options;
+    options.view = view;
+    auto pickAt = [&](const GlobalPosition& from, glm::vec3 to, PickOptions o) {
+        return pick(f.scene, meshes, from, to - (from - GlobalPosition()).toVec3(), o);
+    };
+    const GlobalPosition eye;
+
+    // Per object: the bar whole at its copy, the box once (no further laps).
+    options.view->wrap.mode = WrapShift::Object;
+    CHECK(pickAt(eye, {26.5f, 0, -5}, options) && pickAt(eye, {26.5f, 0, -5}, options)->entity == across);
+    CHECK(!pickAt(eye, {-21.5f, 0, -5}, options));
+    CHECK(!pickAt(eye, {2, 0, -53}, options)); // the box one lap further is not drawn
+
+    // Further laps: the box one lap behind (z −53) is drawn and picked; behind the near one, the
+    // ray passes by it.
+    options.view->wrap.repeat = 1;
+    auto far = pickAt(eye, {2, 0, -53}, options);
+    CHECK(far && far->entity == box && std::abs(far->distance - 52.5f * std::sqrt(4.0f + 53.0f * 53.0f) / 53.0f) < 1e-2f);
+    CHECK(far && std::abs(far->point.toMeters().z - -4.5) < 0.05); // the world point: −52.5 m is −4.5 m around the world
+    options.view->wrap.repeat = 0;
+
+    // Per triangle: the quad past the seam is drawn one lap over (x −23..−20), not where it was.
+    options.view->wrap.mode = WrapShift::Triangle;
+    auto moved = pickAt(eye, {-21.5f, 0, -5}, options);
+    CHECK(moved && moved->entity == across && std::abs(moved->point.toMeters().x - -21.5) < 1e-3);
+    CHECK(!pickAt(eye, {26.5f, 0, -5}, options));
+    CHECK(pickAt(eye, {21.5f, 0, -5}, options) && pickAt(eye, {21.5f, 0, -5}, options)->entity == across);
+
+    // Split: the copy one lap over is cut at the seam; past the seam nothing is drawn.
+    options.view->wrap.mode = WrapShift::Split;
+    CHECK(pickAt(eye, {-21.5f, 0, -5}, options) && pickAt(eye, {-21.5f, 0, -5}, options)->entity == across);
+    CHECK(pickAt(eye, {21.5f, 0, -5}, options) && !pickAt(eye, {26.5f, 0, -5}, options));
+
+    // Crop to the world's lap (−24..24), the camera at x = 20: what sticks out past x = 24 is not
+    // drawn, even though it is the camera's side.
+    const GlobalPosition right(20.0, 0.0, 0.0);
+    options.view->camera = CameraData::relativeLookAt(right, {0, 0, -1}, 1.2f, 1.0f, 0.1f, 300.0f);
+    options.view->wrap.mode = WrapShift::Crop;
+    options.view->wrap.crop = WrapCrop::World;
+    CHECK(!pickAt(right, {26.5f, 0, -5}, options) && pickAt(right, {21.5f, 0, -5}, options).has_value());
+    options.view->wrap.mode = WrapShift::Object; // whole, as before
+    CHECK(pickAt(right, {26.5f, 0, -5}, options).has_value());
+    WorldSize::setActive({});
+}
+
 void signals() {
     Signal<int> s;
     int sum = 0;
@@ -873,6 +949,7 @@ int main() {
         {"tools", tools},
         {"picking", picking},
         {"picking skinned meshes in their current pose", pickingSkinned},
+        {"picking the copies a circular world draws (seams, laps, cut)", pickingWrapCopies},
         {"world: the torus seam is continuous (pick, render, camera)", worldSeam},
         {"signals", signals},
         {"assets (prefabs, instantiate + undo, actions)", assets},

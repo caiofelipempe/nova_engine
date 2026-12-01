@@ -562,6 +562,10 @@ public:
 
     /// @brief Mutable rendering options, read at render time.
     RenderSettings& settings() { return m_settings; }
+    /// @brief How objects across a seam are drawn on this GPU: RenderSettings::wrapShift, or its
+    ///        fallback without clip distances (Split → Triangle, Crop → Object). Object in builds
+    ///        without NOVA_WRAP_RENDER_MODES.
+    WrapShift wrapMode() const;
     /// @brief Statistics of the previous completed frame (UI code runs before this frame renders).
     const RenderStats& stats() const { return m_lastStats; }
     /// @brief True if ray-traced shadows can be used on this GPU.
@@ -724,9 +728,6 @@ private:
     };
     std::unordered_map<std::string, GameRtPipeline> m_rtGamePipelines; // key: the shader ids and recursion depth
     void expandDraws(const RenderScene& scene, const glm::mat4& viewProj);
-#if NOVA_WRAP_RENDER_MODES
-    WrapShift wrapMode() const;
-#endif
     std::vector<WrapInstance> m_instances;                          // this frame's instances (WrapInstances.h), reused
     std::vector<std::pair<u64, u32>> m_drawOrder;                   // (pipeline key, instance index), reused
     DebugDraw m_debugDraw;
