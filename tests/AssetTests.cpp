@@ -612,11 +612,21 @@ void animationMixing() {
     scene.playAnimation(root, idle); // no fade: at once
     scene.update(Duration::fromSeconds(0.1));
     CHECK(std::abs(x()) < 1e-6);
+    // A long frame (a 5 s hitch) finishes a 4 s fade like short ones do.
+    scene.playAnimation(root, walk, Duration::seconds(4));
+    scene.update(Duration::seconds(5));
+    CHECK(std::abs(x() - 10.0) < 1e-4 && root.get<AnimatorComponent>().layers.empty());
+    scene.playAnimation(root, idle);
+    scene.update(Duration::fromSeconds(0.1));
+    CHECK(std::abs(x()) < 1e-6);
 
     // Mixing by weight (relative to the main clip's 1): a quarter of walk in idle = 2 m.
     scene.blendAnimation(root, walk, 0.25f);
     scene.update(Duration::fromSeconds(0.1));
     CHECK(std::abs(x() - 2.0) < 1e-4);
+    scene.blendAnimation(root, walk, 20.0f); // weights over 8: 20 to 1
+    scene.update(Duration::fromSeconds(0.1));
+    CHECK(std::abs(x() - 200.0 / 21.0) < 1e-4);
     scene.blendAnimation(root, walk, 1.0f); // a new weight: half and half
     scene.update(Duration::fromSeconds(0.1));
     CHECK(std::abs(x() - 5.0) < 1e-4 && root.get<AnimatorComponent>().layers.size() == 1);

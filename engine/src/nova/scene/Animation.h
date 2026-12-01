@@ -84,7 +84,7 @@ enum class AnimationBlend : u8 {
 
 /// @brief How Scene::blendAnimation mixes a clip in.
 struct AnimationMix {
-    Weight weight = Weight(1.0);        ///< Average: relative to the main clip's 1. Override: 0..1.
+    Weight weight = Weight(1.0);        ///< Average: relative to the main clip's 1 (up to 128). Override: 0..1.
     bool sync = true;                   ///< Follows the main clip's phase.
     AnimationBlend mode = AnimationBlend::Average;
     /// @brief The nodes it moves, as paths from the animated entity ("Hips/Spine"): each covers

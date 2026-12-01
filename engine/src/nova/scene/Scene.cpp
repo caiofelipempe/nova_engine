@@ -90,6 +90,7 @@ void Scene::clear() {
         for (auto& s : sc.scripts)
             if (s->m_created) s->onDestroy();
     m_registry.clear();
+    resetChunks(); // their entities are gone: loaded again around the focus
 }
 
 void Scene::resetStorage() {

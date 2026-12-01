@@ -119,6 +119,12 @@ void Scene::updateFocusChunk(const GlobalPosition& focus) {
 // --------------------------------------------------------------------- API --
 void Scene::setChunkStreaming(const ChunkSettings& settings) {
     const bool loaderChanged = settings.loaderThreads != m_chunks.loaderThreads;
+    // A new grid: what was loaded is unloaded with the old one (its coordinates mean other places
+    // now), and the new grid loads again around the focus.
+    if (settings.size.raw_value() != m_chunks.size.raw_value() || settings.axes != m_chunks.axes) {
+        cancelChunkLoads();
+        while (!m_loadedChunks.empty()) unloadChunk(m_loadedChunks.begin()->first);
+    }
     m_chunks = settings;
     if (!m_chunks.enabled) cancelChunkLoads();
     if (loaderChanged && m_chunkLoader) {
@@ -138,6 +144,17 @@ void Scene::setChunkStreaming(const ChunkSettings& settings) {
 void Scene::setChunkSource(ChunkSource source) {
     cancelChunkLoads(); // prepared with the previous source
     m_chunkSource = std::move(source);
+}
+
+void Scene::resetChunks() {
+    cancelChunkLoads();
+    m_loadedChunks.clear();
+    m_hasFocusChunk = false;
+}
+
+ChunkCoord Scene::neighborChunk(const ChunkCoord& c, i64 dx, i64 dy, i64 dz) const {
+    const i64 s = chunkSteps();
+    return chunkOf(chunkCorner(c) + GlobalOffset(dx * s, dy * s, dz * s)); // around the world
 }
 
 void Scene::cancelChunkLoads() {
@@ -186,14 +203,7 @@ void Scene::updateChunks(Duration frame) {
         state.outFor += frame;
         if (state.outFor >= m_chunks.unloadDelay) leaving.push_back(c);
     }
-    for (const ChunkCoord& c : leaving) {
-        if (m_chunkSource.unload) m_chunkSource.unload(*this, c);
-        std::vector<entt::entity> gone;
-        for (auto [e, streamed, t] : m_registry.view<StreamedComponent, TransformComponent>().each())
-            if (streamed.unload && chunkOf(t.position) == c) gone.push_back(e);
-        for (entt::entity e : gone) destroyEntity(Entity{e, this});
-        m_loadedChunks.erase(c);
-    }
+    for (const ChunkCoord& c : leaving) unloadChunk(c);
 
     // Streamed entities that wandered beyond the kept ring into a chunk that is not loaded.
     std::vector<entt::entity> strays;
@@ -202,13 +212,20 @@ void Scene::updateChunks(Duration frame) {
     for (entt::entity e : strays) destroyEntity(Entity{e, this});
 }
 
+// The game saves what changed, then the streamed entities in the chunk go.
+void Scene::unloadChunk(const ChunkCoord& c) {
+    if (m_chunkSource.unload) m_chunkSource.unload(*this, c);
+    std::vector<entt::entity> gone;
+    for (auto [e, streamed, t] : m_registry.view<StreamedComponent, TransformComponent>().each())
+        if (streamed.unload && chunkOf(t.position) == c) gone.push_back(e);
+    for (entt::entity e : gone) destroyEntity(Entity{e, this});
+    m_loadedChunks.erase(c);
+}
+
 // The chunks of the loaded ring that are not loaded: loaded (ChunkSource::load) or prepared on the
 // loader threads (ChunkSource::prepare) nearest first; those prepared are applied nearest first as
 // they get ready. At most loadsPerFrame loaded or applied in one update.
 void Scene::loadChunks() {
-    const GlobalPosition corner = chunkCorner(m_focusChunk);
-    const i64 s = chunkSteps();
-
     // Every chunk of the loaded ring (once, even when the ring is wider than a small world).
     const i32 r = m_chunks.loadRadius;
     const i32 rx = m_chunks.axes[0] ? r : 0, ry = m_chunks.axes[1] ? r : 0, rz = m_chunks.axes[2] ? r : 0;
@@ -216,7 +233,7 @@ void Scene::loadChunks() {
     for (i32 dx = -rx; dx <= rx; ++dx)
         for (i32 dy = -ry; dy <= ry; ++dy)
             for (i32 dz = -rz; dz <= rz; ++dz) {
-                const ChunkCoord c = chunkOf(corner + GlobalOffset(dx * s, dy * s, dz * s)); // around the world
+                const ChunkCoord c = neighborChunk(m_focusChunk, dx, dy, dz);
                 if (m_loadedChunks.contains(c) || m_pendingChunks.contains(c)) continue;
                 const i64 d2 = i64(dx) * dx + i64(dy) * dy + i64(dz) * dz;
                 if (std::none_of(wanted.begin(), wanted.end(), [&](const auto& w) { return w.second == c; }))

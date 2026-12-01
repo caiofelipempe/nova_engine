@@ -506,10 +506,12 @@ void readObject(const reflect::TypeInfo& type, void* object, const Json& j, cons
 void readEntityInto(Entity e, const Json& je, const SerializeOptions& opt, std::set<std::string>& warned);
 
 // Version of the file being read (readEntity of copies and undo states: the current one).
-int s_readingVersion = kVersion;
+// Per thread (scenes may load on several at once), and put back as it was (a read inside a read).
+thread_local int s_readingVersion = kVersion;
 struct ReadingVersion {
-    explicit ReadingVersion(int v) { s_readingVersion = v; }
-    ~ReadingVersion() { s_readingVersion = kVersion; }
+    int previous;
+    explicit ReadingVersion(int v) : previous(s_readingVersion) { s_readingVersion = v; }
+    ~ReadingVersion() { s_readingVersion = previous; }
 };
 
 // Version 1 → 2: angles in radians where they were (camera field of view, rotator speed), hinge

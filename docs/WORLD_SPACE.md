@@ -617,7 +617,7 @@ angulares em graus/s); as de versão 1 são migradas na leitura.
 
 A animação também: o tempo de cada clipe é um `Duration` (avançar, dar a volta e parar nas pontas são
 exatos em flicks; clipes sincronizados seguem a fase com um arredondamento ao flick), os pesos são
-`Weight` (Q3.28) e os fades `WeightRate` (Q10.21 por segundo, integrados em flicks com uma divisão
+`Weight` (Q7.24, até 128: pesos relativos) e os fades `WeightRate` (Q10.21 por segundo, integrados em flicks com uma divisão
 exata). `playAnimation` recebe o fade como `Duration` e `blendAnimation` um `Weight`. As chaves dos
 clipes continuam `float` (vêm do glTF) e a mistura é feita em `double`, quantizada uma vez no
 `LocalTransform`; a velocidade de reprodução é um `float`.
@@ -679,6 +679,10 @@ Cada dimensão tem literais (`nova::literals`, que vem junto com `using namespac
   destruídas. `StreamedComponent::unload = false` segura uma entidade (algo que o jogador carrega);
   entidades sem o componente nunca descarregam. Uma entidade marcada que vai parar além do anel
   mantido, num bloco não carregado, é destruída.
+- **Grade nova ou cena limpa:** mudar o tamanho do bloco ou os eixos descarrega todos os blocos pela
+  grade antiga (com `unload`), e a nova carrega de novo em volta do foco. `Scene::clear()` (que o
+  carregamento de uma cena e a volta do Play usam) esquece os blocos carregados e a fila, e eles
+  carregam de novo.
 - Testes em `tests/ChunkTests.cpp`: grade e eixos, ordem e orçamento de carga, a emenda, histerese,
   descarga com atraso, dormência de corpos (pose e velocidades exatas), de personagens e de juntas.
 - **Editor:** o painel World liga o streaming e mexe nas suas opções (ajuste de execução, não salvo

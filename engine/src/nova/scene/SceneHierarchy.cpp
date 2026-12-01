@@ -27,7 +27,10 @@ glm::i64vec3 turned(const Quat& q, const glm::i64vec3& v) {
     const u64 limit = u64(1) << 31;
     if (magnitude(v.x) < limit && magnitude(v.y) < limit && magnitude(v.z) < limit) {
         const LengthVec l{fromRaw<Length>(v.x), fromRaw<Length>(v.y), fromRaw<Length>(v.z)};
-        if (l.lengthSquaredRaw() < (u64(1) << 62)) { // shorter than 8 192 m: the turned axes fit too
+        // Shorter than 8 192 m less 4 mm: the turned axes fit too, with room for the roundings of
+        // the rotation and a quaternion a few steps off unit length.
+        constexpr u64 kMax = (u64(1) << 31) - 1024;
+        if (l.lengthSquaredRaw() < kMax * kMax) {
             const LengthVec r = q.rotate(l);
             return {r.x.raw_value(), r.y.raw_value(), r.z.raw_value()};
         }

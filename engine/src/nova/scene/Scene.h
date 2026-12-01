@@ -275,6 +275,9 @@ public:
     void setChunkSource(ChunkSource source);
     /// @brief The chunk a position is in (0 on the axes that are not subdivided).
     ChunkCoord chunkOf(const GlobalPosition& p) const;
+    /// @brief The chunk `dx`, `dy`, `dz` chunks away from `c`, around the circular world (as the
+    ///        scene records it: isChunkLoaded and the rest take these coordinates).
+    ChunkCoord neighborChunk(const ChunkCoord& c, i64 dx, i64 dy, i64 dz) const;
     /// @brief The chunk the rings are around (it follows the focus with hysteresis).
     ChunkCoord focusChunk() const;
     /// @brief Is the chunk loaded?
@@ -404,6 +407,8 @@ private:
     void loadChunks();
     void finishChunk(const ChunkCoord& c, ChunkJob& job);
     void cancelChunkLoads();
+    void unloadChunk(const ChunkCoord& c);
+    void resetChunks();
     void updateDormancy();
     GlobalPosition currentFocus();
     void pushPhysicsFocus();

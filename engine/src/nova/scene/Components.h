@@ -85,8 +85,12 @@ struct TransformComponent {
     void rotateLocal(Angle angle, const Vec3<A>& localAxis) {
         rotation = (rotation * Quat::fromAxisAngle(localAxis, angle)).normalized();
     }
-    /// @brief Turns towards `target` by at most `maxStep`.
+    /// @brief Turns towards `target` by at most `maxStep` (read in [0°, 360°): 180° or more reaches it).
     void rotateTowards(const Quat& target, Angle maxStep) { rotation = nova::rotateTowards(rotation, target, maxStep); }
+    /// @brief Turns towards `target` at `speed` for `dt` (any number of turns).
+    void rotateTowards(const Quat& target, AngleSpeed speed, Duration dt) {
+        rotation = nova::rotateTowards(rotation, target, speed, dt.flicks());
+    }
 
     /// @brief Interpolates two transforms: exact position (shortest way, wrap seams included),
     ///        rotation by slerp, scale linearly. `t` in [0, 1].

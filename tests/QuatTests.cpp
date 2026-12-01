@@ -172,6 +172,15 @@ void interpolation() {
     const Quat step = rotateTowards(a, b, Angle::fromDegrees(10));
     CHECK(std::abs(degreesBetween(a, step) - 10.0) < 1e-5);
     CHECK(rotateTowards(a, b, Angle::fromDegrees(170)) == b);
+    // Steps of 180° or more reach it (an Angle wraps: 270° is not −90°).
+    CHECK(rotateTowards(a, b, Angle::fromDegrees(200)) == b && rotateTowards(a, b, Angle::fromDegrees(270)) == b);
+    // A speed over a frame: whole turns do not drop out (2 turns/s for 0.5 s is one turn: reached).
+    const AngleSpeed twoTurns = AngleSpeed::fromTurnsPerSecond(2.0);
+    CHECK(rotateTowards(a, b, twoTurns, Duration::milliseconds(500).flicks()) == b);
+    CHECK(rotateTowards(a, b, AngleSpeed::fromTurnsPerSecond(-0.5), Duration::seconds(1000).flicks()) == b);
+    const Quat slow = rotateTowards(a, b, AngleSpeed::fromDegreesPerSecond(60), Duration::perSecond(6).flicks());
+    CHECK(std::abs(degreesBetween(a, slow) - 10.0) < 1e-5);
+    CHECK(rotateTowards(a, b, twoTurns, 0) == a);
     TransformComponent t;
     t.rotateTowards(b, Angle::fromDegrees(10));
     CHECK(t.rotation == step);
@@ -228,6 +237,40 @@ void sceneFiles() {
 
 } // namespace
 
+void longVectors() {
+    // A direction or axis longer than 2 keeps its direction (normalized, not saturated per axis).
+    const UnitVec d = glm::vec3(3.0f, 1.0f, 0.0f);
+    const glm::dvec3 n = glm::normalize(glm::dvec3(3.0, 1.0, 0.0));
+    CHECK(glm::length(d.toDouble() - n) < 1e-8);
+    const UnitVec far = glm::dvec3(0.0, -250.0, 0.0);
+    CHECK(far == UnitVec(0.0, -1.0, 0.0));
+    const UnitVec shortOne = glm::vec3(0.0f, 0.5f, 0.0f); // within range: as it is
+    CHECK(shortOne == UnitVec(0.0, 0.5, 0.0));
+
+    // An offset just under 8 192 m, 90° below the X axis, turned onto it by a quaternion a few steps
+    // longer than unit: X ends a few steps past 2³¹ and must stay on the same side of the world.
+    const f64 half = 3.14159265358979323846 / 4.0; // half of 90°
+    const Quat longer = Quat::fromComponents(fromRaw<Unit>(toFixed<Unit>(std::cos(half)).raw_value() + 2), Unit(), Unit(),
+                                             fromRaw<Unit>(toFixed<Unit>(std::sin(half)).raw_value() + 2));
+    const f64 l = f64((i64(1) << 31) - 2);
+    const GlobalPosition p = GlobalPosition::fromRaw(i64(l * std::cos(2 * half)), -i64(l * std::sin(2 * half)), 0);
+    // In a world of 64 km (16 km wraps at 8 192 m: past it is the other side anyway).
+    Scene scene("far child");
+    scene.setWorldSize(WorldSize::cube(65536.0));
+    scene.activateWorld();
+    const GlobalPosition r = rotateAround(p, GlobalPosition(), longer);
+    CHECK(r.raw(0) > (i64(1) << 31) - 64 && r.raw(0) < (i64(1) << 31) + 64);
+    Entity parent = scene.createEntity("Parent");
+    Entity child = scene.createEntity("Child");
+    child.setParent(parent);
+    child.transform().position = p;
+    scene.updateTransforms();
+    parent.transform().rotation = longer;
+    scene.updateTransforms();
+    CHECK(child.transform().position.raw(0) > (i64(1) << 31) - 64);
+    WorldSize::setActive({}); // back to the default world
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     Log::init();
@@ -239,6 +282,7 @@ int main() {
         {"Euler angles in six orders, gimbal lock, transforms", euler},
         {"slerp / nlerp / angleBetween / rotateTowards", interpolation},
         {"scene files: exact quaternions, legacy Euler", sceneFiles},
+        {"long directions, rotations near 8 192 m", longVectors},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;

@@ -155,8 +155,10 @@ GlobalPosition moveTowards(const GlobalPosition& from, const GlobalPosition& to,
 
 GlobalPosition rotateAround(const GlobalPosition& point, const GlobalPosition& pivot, const Quat& rotation) {
     const GlobalOffset local = point - pivot;
-    // Within 8 192 m every axis of the rotated offset stays in the range of Length: exact fixed point.
-    if (local.isShort() && local.lengthSquared() < (u64(1) << 62))
+    // Within 8 192 m (less 4 mm, room for the roundings of the rotation and a quaternion a few steps
+    // off unit length) every axis of the rotated offset stays in the range of Length: exact fixed point.
+    constexpr u64 kMax = (u64(1) << 31) - 1024;
+    if (local.isShort() && local.lengthSquared() < kMax * kMax)
         return pivot + GlobalOffset::fromFixed(rotation.rotate(local.toFixed()));
     return pivot + GlobalOffset::fromMeters(rotation.toDouble() * local.toMeters());
 }

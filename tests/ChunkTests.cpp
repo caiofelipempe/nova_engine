@@ -260,6 +260,50 @@ void dormantCharactersAndJoints() {
     CHECK(door.get<JointComponent>().joint && walker.transform().position.toMeters().x > 1000.2);
 }
 
+void resetAndRegrid() {
+    Scene scene("regrid");
+    SourceLog log;
+    std::vector<Entity> made;
+    ChunkSource source = log.source();
+    source.load = [&](Scene& s, const ChunkCoord& c) {
+        log.loads.push_back(c);
+        const f64 size = toDouble(s.chunkStreaming().size);
+        Entity e = s.createEntity("Ground");
+        e.transform().position = GlobalPosition((c.x + 0.5) * size, 0.0, (c.z + 0.5) * size);
+        e.add<StreamedComponent>();
+        made.push_back(e);
+    };
+    auto alive = [&] { return std::count_if(made.begin(), made.end(), [](Entity e) { return e.valid(); }); };
+    scene.setChunkSource(source);
+    scene.setChunkStreaming(streaming());
+    scene.setPhysicsFocus(GlobalPosition(100.0, 0.0, 100.0));
+    runUntilLoaded(scene);
+    CHECK(scene.loadedChunks().size() == 25 && alive() == 25);
+
+    // Cleared (a scene loaded again, the editor back from Play): the chunks load again.
+    scene.clear();
+    CHECK(scene.loadedChunks().empty() && alive() == 0);
+    runUntilLoaded(scene);
+    CHECK(scene.loadedChunks().size() == 25 && alive() == 25 && log.loads.size() == 50);
+
+    // A new grid: the old chunks unload (the game saves them) and the new ones load.
+    ChunkSettings half = streaming();
+    half.size = 128.0;
+    scene.setChunkStreaming(half);
+    CHECK(log.unloads.size() == 25 && scene.loadedChunks().empty() && alive() == 0);
+    runUntilLoaded(scene);
+    CHECK(scene.loadedChunks().size() == 25 && alive() == 25 && scene.focusChunk() == (ChunkCoord{0, 0, 0}));
+    // Another loaded-ring size is not a new grid: nothing unloads.
+    ChunkSettings wider = half;
+    wider.loadRadius = 3;
+    scene.setChunkStreaming(wider);
+    CHECK(log.unloads.size() == 25 && scene.loadedChunks().size() == 25);
+
+    // Neighbors around the seam, as the scene records them (128 m chunks: −64 to 63 a side).
+    CHECK(scene.neighborChunk({63, 0, 0}, 1, 0, 0) == (ChunkCoord{-64, 0, 0}));
+    CHECK(scene.neighborChunk({-64, 0, 5}, -2, 0, 1) == (ChunkCoord{62, 0, 6}));
+}
+
 // A chunk's data as prepare makes it on a loader thread.
 struct Ground {
     ChunkCoord coord;
@@ -432,6 +476,7 @@ int main() {
         {"unloading: after a delay out of the kept ring, streamed entities", unloading},
         {"dormancy: out of the physics ring and back as it was", dormancy},
         {"dormancy of characters and joints", dormantCharactersAndJoints},
+        {"clear() and a new grid load the chunks again; neighbors at the seam", resetAndRegrid},
         {"async: prepared on loader threads, applied on the update thread", asyncLoading},
         {"async: chunks left behind while being prepared are dropped", asyncDropped},
         {"async: what prepare throws leaves the chunk empty", asyncFailure},

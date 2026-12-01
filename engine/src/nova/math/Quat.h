@@ -277,15 +277,32 @@ Angle angleBetween(const QuatT<T>& a, const QuatT<T>& b) {
     return acos(c > Unit(1) ? Unit(1) : c) * 2;
 }
 
-/// @brief Rotates `from` towards `to` by at most `maxStep` (taken as its size; reaches `to` exactly
-///        when close).
+/// @brief Rotates `from` towards `to` by at most `maxStep` (reaches `to` exactly when close).
+///
+/// `maxStep` is read unsigned, in [0°, 360°): a step of 180° or more always reaches `to`. An Angle
+/// cannot hold a turn or more (it wraps): for a speed over a frame, use the AngleSpeed overload.
 template <typename T>
 QuatT<T> rotateTowards(const QuatT<T>& from, const QuatT<T>& to, Angle maxStep) {
     const u32 angle = angleBetween(from, to).raw(); // [0, π]: the unsigned reading orders it
-    const u32 step = maxStep.abs().raw();
+    const u32 step = maxStep.raw();
     if (angle <= step || angle < 4) return to;
     const i64 t = (static_cast<i64>(step) << fractionBits<Unit>) / angle; // step / angle < 1
     return slerp(from, to, fromRaw<Unit>(t));
+}
+
+/// @brief Rotates `from` towards `to` at `speed` (its size) for `flicks` (1/705 600 000 s, see
+///        Time.h). A turn of half a turn or more reaches `to`, however many whole turns it is.
+template <typename T>
+QuatT<T> rotateTowards(const QuatT<T>& from, const QuatT<T>& to, AngleSpeed speed, i64 flicks) {
+    constexpr u64 kFlicks = 705'600'000; // = kFlicksPerSecond (Time.h)
+    const i64 raw = speed.raw();
+    const u64 s = static_cast<u64>(raw < 0 ? -raw : raw);
+    const u64 t = flicks < 0 ? 0 - static_cast<u64>(flicks) : static_cast<u64>(flicks);
+    if (s == 0 || t == 0) return from;
+    // Half a turn is 2²⁴ turn/s raw steps × 1 s: reached when s · t ≥ 2²⁴ · kFlicks (no overflow).
+    constexpr u64 kHalfTurn = (u64(1) << (int(fractionBits<AngleSpeed::Turns>) - 1)) * kFlicks;
+    if (t >= (kHalfTurn + s - 1) / s) return to;
+    return rotateTowards(from, to, angleTurned(speed, flicks).abs()); // under half a turn: abs is its size
 }
 
 /// @brief A rotation with Q1.30 components: the engine's rotation type.

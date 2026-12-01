@@ -8,7 +8,9 @@
 
 #include <glm/glm.hpp>
 
+#include <cmath>
 #include <limits>
+#include <type_traits>
 
 namespace nova {
 
@@ -26,7 +28,18 @@ struct Vec3 {
     constexpr Vec3() = default;
     constexpr Vec3(T x_, T y_, T z_) : x(x_), y(y_), z(z_) {}
     /// @brief The nearest vector to (x, y, z), e.g. `offset = {0, 0.9, 0}` (radians for angles).
-    Vec3(f64 x_, f64 y_, f64 z_) : x(toFixed<T>(x_)), y(toFixed<T>(y_)), z(toFixed<T>(z_)) {}
+    ///
+    /// A UnitVec (a direction or an axis, Q1.30: components below 2) made from a longer vector is
+    /// normalized first, so it keeps its direction instead of saturating per component.
+    Vec3(f64 x_, f64 y_, f64 z_) {
+        if constexpr (std::is_same_v<T, Unit>) {
+            if (std::abs(x_) >= 2.0 || std::abs(y_) >= 2.0 || std::abs(z_) >= 2.0) {
+                const f64 length = std::sqrt(x_ * x_ + y_ * y_ + z_ * z_);
+                x_ /= length, y_ /= length, z_ /= length;
+            }
+        }
+        x = toFixed<T>(x_), y = toFixed<T>(y_), z = toFixed<T>(z_);
+    }
     /// @brief The nearest vector to `v` (implicit: this is where a float vector is quantized).
     Vec3(const glm::vec3& v) : Vec3(f64(v.x), f64(v.y), f64(v.z)) {}
     /// @brief The nearest vector to `v`.

@@ -730,9 +730,10 @@ void WorldPanel::streamingSection(Scene& scene) {
     const int rows = b >= 0 ? 2 * r + 1 : 1;
     for (int row = 0; row < rows; ++row)
         for (int col = 0; col < 2 * r + 1; ++col) {
-            ChunkCoord c = focus;
-            c[a] += col - r;
-            if (b >= 0) c[b] += row - r; // drawn with the second axis growing downwards
+            ChunkCoord d; // drawn with the second axis growing downwards
+            d[a] = col - r;
+            if (b >= 0) d[b] = row - r;
+            const ChunkCoord c = scene.neighborChunk(focus, d.x, d.y, d.z); // around the world
             const i64 ring = std::max<i64>(std::abs(col - r), b >= 0 ? std::abs(row - r) : 0);
             ImU32 color = scene.isChunkLoading(c) ? IM_COL32(95, 80, 140, 255) // being prepared
                                                   : IM_COL32(40, 40, 46, 255); // not loaded

@@ -207,13 +207,24 @@ void advance(Duration& time, Duration delta, const AnimationClip& clip, bool loo
     else time = std::clamp(time, Duration(), length);
 }
 
-// A weight after changing at `rate` for `dt` (Weight raw = WeightRate raw · 2⁷; 2⁷ · 5 512 500 flicks
-// make a second: one exact division).
+// A weight after changing at `rate` for `dt` (Weight raw = WeightRate raw · 2³; 2³ · 88 200 000 flicks
+// make a second: one exact division). Whole seconds and the rest apart, so a frame of any length
+// fits 64 bits (the same result as one division of the whole frame).
 Weight weightAfter(Weight w, WeightRate rate, Duration dt) {
-    constexpr i64 kFlicksPer2to7 = kFlicksPerSecond >> (fractionBits<Weight> - fractionBits<WeightRate>);
-    static_assert(kFlicksPer2to7 << (fractionBits<Weight> - fractionBits<WeightRate>) == kFlicksPerSecond);
-    const i64 flicks = std::clamp<i64>(dt.flicks(), -(i64(1) << 31), i64(1) << 31); // a frame of ~3 s at most
-    const i64 delta = detail::roundDiv(static_cast<i64>(rate.raw_value()) * flicks, kFlicksPer2to7);
+    constexpr int kShift = int(fractionBits<Weight> - fractionBits<WeightRate>);
+    static_assert(kShift >= 0);
+    constexpr i64 kFlicksPerStep = kFlicksPerSecond >> kShift;
+    static_assert(kFlicksPerStep << kShift == kFlicksPerSecond);
+    const i64 rateRaw = rate.raw_value(), flicks = dt.flicks();
+    if (rateRaw == 0 || flicks == 0) return w;
+    const i64 seconds = flicks / kFlicksPerSecond, rest = flicks % kFlicksPerSecond; // rest < 2³⁰
+    const i64 perSecond = rateRaw * (i64(1) << kShift);                              // |·| ≤ 2³⁴
+    constexpr i64 kBeyond = i64(1) << 33; // more than any weight can change
+    i64 delta;
+    if (seconds != 0 && std::abs(seconds) > kBeyond / std::abs(perSecond))
+        delta = (perSecond < 0) != (seconds < 0) ? -kBeyond : kBeyond;
+    else
+        delta = perSecond * seconds + detail::roundDiv(rateRaw * rest, kFlicksPerStep);
     const i64 raw = std::clamp<i64>(static_cast<i64>(w.raw_value()) + delta, std::numeric_limits<i32>::min(), std::numeric_limits<i32>::max());
     return fromRaw<Weight>(raw);
 }
