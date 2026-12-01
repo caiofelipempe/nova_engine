@@ -35,7 +35,8 @@ glm::vec4 AnimationChannel::sample(f32 time) const {
     switch (interpolation) {
         case AnimationInterpolation::Step: return value(prev);
         case AnimationInterpolation::Linear:
-            if (rotation) return asVec4(glm::slerp(asQuat(value(prev)), asQuat(value(next)), t));
+            if (rotation) // nova::slerp, integer trigonometry: the same bits everywhere (glm's calls std::acos)
+                return asVec4(slerp(Quat(asQuat(value(prev))), Quat(asQuat(value(next))), toFixed<Unit>(t)).toGlm());
             return glm::mix(value(prev), value(next), t);
         case AnimationInterpolation::CubicSpline: {
             // Hermite: p0, its out-tangent, p1, its in-tangent (tangents scaled by the key span).

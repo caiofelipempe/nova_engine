@@ -123,9 +123,7 @@ struct TransformComponent {
         const f64 len = glm::length(d);
         if (!(len > 0.0)) return;
         const glm::dvec3 dir = d / len;
-        setEuler({Angle::fromRadians(std::asin(glm::clamp(dir.y, -1.0, 1.0))), Angle::fromRadians(std::atan2(-dir.x, -dir.z)),
-                  Angle()},
-                 EulerOrder::YXZ);
+        setEuler({detail::asinD(dir.y), detail::atan2D(-dir.x, -dir.z), Angle()}, EulerOrder::YXZ);
     }
 };
 

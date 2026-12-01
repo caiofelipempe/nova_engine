@@ -162,6 +162,37 @@ void interpolation() {
     CHECK(std::abs(degreesBetween(a, slerp(a, b, Unit(0.5))) - 60.0) < 1e-5);
     CHECK(sameRotation(slerp(a, -b, Unit(0.5)), slerp(a, b, Unit(0.5))));
     CHECK(std::abs(glm::length(slerp(a, b, Unit(0.37)).toDouble()) - 1.0) < 1e-8);
+    // Integer weights (Trig.h): random pairs and t, against glm's slerp in double.
+    std::mt19937 rng(41);
+    std::uniform_real_distribution<f64> u(-1.0, 1.0), ut(0.0, 1.0);
+    f64 worst = 0.0;
+    for (int i = 0; i < 2000; ++i) {
+        const Quat p(glm::normalize(glm::dquat(u(rng), u(rng), u(rng), u(rng))));
+        const Quat q(glm::normalize(glm::dquat(u(rng), u(rng), u(rng), u(rng))));
+        const Unit t = toFixed<Unit>(ut(rng));
+        glm::dquat to = q.toDouble();
+        if (glm::dot(p.toDouble(), to) < 0.0) to = -to;
+        const glm::dquat ref = glm::slerp(p.toDouble(), to, toDouble(t));
+        const glm::dquat got = slerp(p, q, t).toDouble();
+        worst = std::max(worst, glm::length(got - (glm::dot(got, ref) < 0.0 ? -ref : ref)));
+    }
+    CHECK(worst < 1e-8); // a few steps of Q1.30 (9.3e-10)
+    // The same bits everywhere: a hash of slerp over fixed integer inputs, recorded once.
+    u64 h = 1469598103934665603ull;
+    u32 seed = 0x2545F491u;
+    auto next = [&seed] { return seed = seed * 1664525u + 1013904223u; };
+    for (int i = 0; i < 2048; ++i) {
+        const Quat p = Quat::fromAxisAngle(UnitVec(fromRaw<Unit>(static_cast<i32>(next()) >> 2), fromRaw<Unit>(static_cast<i32>(next()) >> 2),
+                                                   fromRaw<Unit>(static_cast<i32>(next()) >> 2)),
+                                           Angle::fromRaw(next()));
+        const Quat q = Quat::fromAxisAngle(UnitVec(fromRaw<Unit>(static_cast<i32>(next()) >> 2), fromRaw<Unit>(static_cast<i32>(next()) >> 2),
+                                                   fromRaw<Unit>(static_cast<i32>(next()) >> 2)),
+                                           Angle::fromRaw(next()));
+        const Quat r = slerp(p, q, fromRaw<Unit>(next() >> 2));
+        for (Unit c : {r.w, r.x, r.y, r.z}) h = (h ^ static_cast<u32>(c.raw_value())) * 1099511628211ull;
+    }
+    std::printf("  slerp hash: %016llx\n", static_cast<unsigned long long>(h));
+    CHECK(h == 0xba9f7580a0a9394full);
     // nlerp: same path and endpoints, unit length, not constant speed.
     CHECK(sameRotation(nlerp(a, b, Unit(1)), b) && std::abs(glm::length(nlerp(a, b, Unit(0.5)).toDouble()) - 1.0) < 1e-8);
     CHECK(sameRotation(nlerp(a, b, Unit(0.5)), slerp(a, b, Unit(0.5)))); // the midpoint coincides

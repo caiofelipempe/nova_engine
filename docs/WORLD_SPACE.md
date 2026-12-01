@@ -599,10 +599,15 @@ O `math/Fixed.h` e o `math/Rotation.h` saíram; no lugar:
 - **`AngleSpeed`**: tipo próprio, em voltas/s Q6.25 (±64 voltas/s ≈ 400 rad/s, passo 1,9×10⁻⁷ rad/s,
   dentro da regra dos 3,8 µm a 1 km). Só se constrói com a unidade (`fromDegreesPerSecond(90)`), e
   `angleTurned(speed, flicks)` integra exatamente.
-- **`math/Trig.h`**: seno, cosseno, tangente e inversas de `Angle` pela biblioteca padrão em `double`,
-  quantizadas de volta para `Unit`/`Angle`. Múltiplos de 90° são exatos (o quadrante vem dos bits). A
-  biblioteca padrão não garante os mesmos bits em todo compilador: a quantização esconde quase tudo, e
-  trocar por uma versão inteira é mudar só este arquivo.
+- **`math/Trig.h`**: seno, cosseno, tangente e inversas de `Angle` em aritmética inteira, sem a
+  biblioteca padrão: os mesmos bits em qualquer compilador e plataforma. O quadrante e o octante vêm
+  dos bits do ângulo (múltiplos de 90° são exatos, e `sin(a)` é `cos(90° − a)` bit a bit); dentro do
+  octante, um polinômio de Taylor em Q1.63 (erro de ~10⁻¹⁴) arredondado para `Unit`, que dá o valor
+  Q1.30 mais próximo do verdadeiro. `atan2`, `atan`, `asin` e `acos` são CORDIC em inteiros de 61
+  bits, a um passo de `Angle` do ângulo verdadeiro, com eixos e diagonais exatos. As constantes (π/2
+  e a tabela do CORDIC) foram calculadas com aritmética inteira exata. O teste `trig` confere um hash
+  de referência dos resultados, que uma reimplementação independente (inteiros de precisão
+  arbitrária) também reproduz.
 - **`math/Vec3.h`**: `Vec3<T>` para qualquer `Fixed` (e `EulerAngles = Vec3<Angle>`).
 - **`math/Quat.h`**: `QuatT<T>` (`Quat` = Q1.30, `Quat16` = Q1.14) com tudo do antigo `Rotation.h`:
   `EulerOrder`, `fromEuler`/`toEuler` nas seis ordens, `slerp`, `nlerp`, `angleBetween`,
@@ -623,11 +628,15 @@ clipes continuam `float` (vêm do glTF) e a mistura é feita em `double`, quanti
 `LocalTransform`; a velocidade de reprodução é um `float`.
 
 ### Determinismo do que ficou em `double`
-O que ainda passa por `double` (mistura da animação, pesos do slerp, ângulos de Euler, offsets de mais
+O que ainda passa por `double` (mistura da animação, a matriz dos ângulos de Euler, offsets de mais
 de 8 km) é IEEE: soma, multiplicação, divisão e raiz dão os mesmos bits em qualquer lugar, desde que o
 compilador não funda operações (FMA) nem as reordene. A engine exige isso: `/fp:precise` no MSVC (que
 não contrai sem `/fp:contract`) e `-ffp-contract=off -fno-fast-math` no GCC e no Clang, como opções
-públicas de `NovaEngine`. A trigonometria (`Trig.h`) é a exceção que resta: vem da biblioteca padrão.
+públicas de `NovaEngine`. A trigonometria não passa mais pela biblioteca padrão, que não garante os
+mesmos bits: `Trig.h` é inteira, e todo caminho da simulação passa por ela. O `slerp` (pesos de senos
+em Q2.62 e uma divisão exata), o `toEuler` e o `lookAt` (atan2 e asin inteiros a partir dos bits do
+`double`), a interpolação das chaves de rotação da animação e o giro dos corpos kinematic entre os
+passos de um frame (antes `glm::slerp`, que chama `std::acos`) usam essa trigonometria.
 
 O teste `physics` confere dois hashes de estado de referência, iguais em Debug e Release:
 - corpos soltos caindo e se empilhando;

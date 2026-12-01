@@ -594,9 +594,10 @@ void Scene::stepPhysics(Duration dt) {
         }
     for (int done = 1; done <= count; ++done) {
         const f32 f = static_cast<f32>(done) / static_cast<f32>(count);
+        const Unit fraction = fromRaw<Unit>((static_cast<i64>(done) << fractionBits<Unit>) / count); // integer slerp (Trig.h)
         for (const Glide& g : glides)
             if (done == count) m_physics->moveKinematic(g.body, g.to, g.turnTo, fixedTimeStep);
-            else m_physics->moveKinematic(g.body, lerp(g.from, g.to, f), glm::slerp(g.turnFrom, g.turnTo, f), fixedTimeStep);
+            else m_physics->moveKinematic(g.body, lerp(g.from, g.to, f), fl(slerp(Quat(g.turnFrom), Quat(g.turnTo), fraction)), fixedTimeStep);
         if (done == count) recordStepPoses(); // drawn between this pose and the next one
         m_physics->step(fixedTimeStep);
         m_physicsAccumulator -= fixedTimeStep;

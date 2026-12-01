@@ -57,6 +57,7 @@
 #include <fpm/math.hpp>
 
 #include <cmath>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -93,12 +94,15 @@ constexpr i64 roundDiv(i64 n, i64 d) { return (n >= 0) == (d > 0) ? (n + d / 2) 
 template <int Bits>
 using StorageFor = typename detail::StorageForBits<Bits>::type;
 
+/// @brief 2^e, exact, for e in [−1022, 1023] (a constant built from its bits: no call to ldexp).
+constexpr f64 pow2(int e) { return std::bit_cast<f64>(static_cast<u64>(1023 + e) << 52); }
+
 /// @brief The nearest raw value with `fraction` bits to `v` in a `bits`-bit integer (rounded half
 ///        away from zero; saturates outside the range, NaN gives 0).
 inline i64 toRawBits(f64 v, unsigned fraction, unsigned bits) {
-    const f64 r = std::round(std::ldexp(v, static_cast<int>(fraction)));
+    const f64 r = std::round(v * pow2(static_cast<int>(fraction))); // the same bits as ldexp: one exact scaling
     if (r != r) return 0;
-    const f64 limit = std::ldexp(1.0, static_cast<int>(bits) - 1); // 2^(bits−1)
+    const f64 limit = pow2(static_cast<int>(bits) - 1); // 2^(bits−1)
     if (r <= -limit) return bits >= 64 ? std::numeric_limits<i64>::min() : -(i64(1) << (bits - 1));
     if (r >= limit) return bits >= 64 ? std::numeric_limits<i64>::max() : (i64(1) << (bits - 1)) - 1;
     return static_cast<i64>(r);
@@ -109,7 +113,7 @@ inline Int toRaw(f64 v, unsigned fraction) {
     return static_cast<Int>(toRawBits(v, fraction, sizeof(Int) * 8));
 }
 /// @brief Exact value of a raw number with `fraction` bits (exact below 2⁵³).
-inline f64 fromRawValue(i64 raw, unsigned fraction) { return std::ldexp(static_cast<f64>(raw), -static_cast<int>(fraction)); }
+inline f64 fromRawValue(i64 raw, unsigned fraction) { return static_cast<f64>(raw) * pow2(-static_cast<int>(fraction)); }
 
 /// @brief A fixed-point number: an `Int` (i8, i16, i32 or i64) with `F` fraction bits, zero by
 ///        default, that takes plain numbers.
