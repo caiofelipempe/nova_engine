@@ -147,8 +147,9 @@ Entity Scene::primaryCamera() {
     return {};
 }
 
-bool Scene::buildRenderScene(RenderScene& out, f32 aspect, const CameraData* cameraOverride) {
+bool Scene::buildRenderScene(RenderScene& out, f32 aspect, const CameraData* cameraOverride, std::vector<Entity>* drawEntities) {
     activateWorld();
+    if (drawEntities) drawEntities->clear();
     updateTransforms(); // children where their parents are now (moved by tools since the update)
     out.clear();
     out.time = static_cast<f32>(m_time.secondsInCycle(kShaderTimeCycle));
@@ -200,6 +201,7 @@ bool Scene::buildRenderScene(RenderScene& out, f32 aspect, const CameraData* cam
             if (const auto* id = m_registry.try_get<IdComponent>(e)) item.skinKey = id->uuid;
         }
         out.draws.push_back(item);
+        if (drawEntities) drawEntities->push_back(Entity{e, this});
     }
     return hasCamera;
 }

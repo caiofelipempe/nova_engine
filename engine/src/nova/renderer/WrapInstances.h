@@ -32,6 +32,11 @@ struct WrapOptions {
     u32 maxInstances = 16384;           ///< Stop there.
 };
 
+/// @brief Sets the mode, repeat, repeat axes and crop of `options` to how `renderer` draws (its
+///        settings, on this GPU); leaves the world size, the world's center and the limit as they are.
+///        Picking uses it to see the copies the image shows.
+void drawnWrapOptions(Renderer& renderer, WrapOptions& options);
+
 /// @brief Bounds of a mesh (nullptr: not drawable, skipped).
 using MeshBoundsLookup = std::function<const Bounds*(MeshHandle)>;
 

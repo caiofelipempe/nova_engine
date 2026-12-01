@@ -5,6 +5,18 @@
 
 namespace nova {
 
+void drawnWrapOptions(Renderer& renderer, WrapOptions& options) {
+    options.mode = renderer.wrapMode();
+#if NOVA_WRAP_RENDER_MODES
+    const RenderSettings& s = renderer.settings();
+    options.repeat = s.wrapRepeat;
+    options.repeatAxes = s.wrapRepeatAxes;
+    options.crop = s.wrapCrop;
+#else
+    options.repeat = 0;
+#endif
+}
+
 void expandWrapInstances(const std::vector<DrawItem>& draws, const MeshBoundsLookup& bounds,
                          const glm::mat4& viewProj, const WrapOptions& options, std::vector<WrapInstance>& out) {
     out.clear();
