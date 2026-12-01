@@ -21,6 +21,14 @@
 /// When the chunk unloads, the streamed entities that are in it then (where they are, not where
 /// they were made) are destroyed, after ChunkSource::unload (to save what changed). Entities
 /// without StreamedComponent (the player) are never unloaded.
+///
+/// Heavy chunks (files, terrain, models) load off the update thread: split the source in
+/// ChunkSource::prepare, which runs on a loader thread with no access to the scene and returns the
+/// chunk's data, and ChunkSource::apply, which makes the entities from it on the update thread
+/// (ChunkSource::async gives it typed data). Chunks are prepared nearest first and applied nearest
+/// first as they get ready, at most `loadsPerFrame` a frame; one that leaves the kept ring before
+/// it is applied is dropped. Which frame a chunk appears in then depends on the threads: for
+/// lockstep or replays, set `loaderThreads` to 0 (prepare runs on the update thread) or use `load`.
 
 #include "nova/core/Base.h"
 #include "nova/math/Scalar.h"
@@ -28,6 +36,8 @@
 
 #include <array>
 #include <functional>
+#include <memory>
+#include <utility>
 
 namespace nova {
 
@@ -52,15 +62,42 @@ struct ChunkSettings {
     i32 loadRadius = 2;                          ///< Chunks around the focus that are loaded (2 = 5×5).
     i32 unloadRadius = 3;                        ///< Loaded chunks are kept up to here (3 = 7×7)...
     Duration unloadDelay = Duration::seconds(2); ///< ...and unloaded after being out this long.
-    u32 loadsPerFrame = 2;                       ///< Most chunks loaded in one update (0: no limit).
+    u32 loadsPerFrame = 2;                       ///< Most chunks loaded or applied in one update (0: no limit).
+    u32 loaderThreads = 1;                       ///< Threads running ChunkSource::prepare (0: the update thread).
 };
 
+/// @brief A chunk's data, made by ChunkSource::prepare for ChunkSource::apply (any type).
+using ChunkData = std::shared_ptr<void>;
+
 /// @brief What the game plugs in to fill and empty chunks (Scene::setChunkSource).
+///
+/// Either `load` (everything on the update thread) or `prepare` and `apply` (the work that needs no
+/// scene on a loader thread); when `prepare` is set, `load` is not used.
 struct ChunkSource {
     /// @brief Creates the chunk's content (mark its entities with StreamedComponent).
     std::function<void(Scene&, const ChunkCoord&)> load;
     /// @brief Called before the chunk's streamed entities are destroyed (to save what changed).
     std::function<void(Scene&, const ChunkCoord&)> unload;
+    /// @brief Builds the chunk's data on a loader thread: must not touch the scene, and must be
+    ///        safe to run for several chunks at once. What it throws is logged and the chunk stays
+    ///        empty (loaded, apply not called).
+    std::function<ChunkData(const ChunkCoord&)> prepare;
+    /// @brief Creates the chunk's content from what prepare made, on the update thread.
+    std::function<void(Scene&, const ChunkCoord&, ChunkData)> apply;
+
+    /// @brief A source that prepares a `T` on a loader thread and applies it on the update thread.
+    template <class T, class Prepare, class Apply>
+    static ChunkSource async(Prepare prepare, Apply apply, std::function<void(Scene&, const ChunkCoord&)> unload = {}) {
+        ChunkSource s;
+        s.prepare = [prepare = std::move(prepare)](const ChunkCoord& c) -> ChunkData {
+            return std::make_shared<T>(prepare(c));
+        };
+        s.apply = [apply = std::move(apply)](Scene& scene, const ChunkCoord& c, ChunkData data) {
+            apply(scene, c, *static_cast<T*>(data.get()));
+        };
+        s.unload = std::move(unload);
+        return s;
+    }
 };
 
 /// @brief Marks an entity as part of the streamed world: destroyed when the chunk it is in unloads

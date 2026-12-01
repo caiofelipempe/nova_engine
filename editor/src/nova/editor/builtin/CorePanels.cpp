@@ -700,12 +700,20 @@ void WorldPanel::streamingSection(Scene& scene) {
     changed |= ImGui::SliderInt("Loaded ring", &s.loadRadius, 0, 8);
     ImGui::SetNextItemWidth(160.0f);
     changed |= ImGui::SliderInt("Kept ring", &s.unloadRadius, 0, 10);
+    int threads = static_cast<int>(s.loaderThreads);
+    ImGui::SetNextItemWidth(160.0f);
+    if (ImGui::SliderInt("Loader threads", &threads, 0, 8)) {
+        s.loaderThreads = static_cast<u32>(threads);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Threads that prepare chunks off the update thread (sources with prepare/apply); 0: on the update thread");
     if (changed) scene.setChunkStreaming(s);
 
     const ChunkCoord focus = scene.focusChunk();
-    ImGui::Text("Focus chunk %lld, %lld, %lld  |  %zu loaded  |  %zu dormant", static_cast<long long>(focus.x),
+    ImGui::Text("Focus chunk %lld, %lld, %lld  |  %zu loaded  |  %zu loading  |  %zu dormant", static_cast<long long>(focus.x),
                 static_cast<long long>(focus.y), static_cast<long long>(focus.z), scene.loadedChunks().size(),
-                scene.dormantCount());
+                scene.loadingChunkCount(), scene.dormantCount());
 
     // The map: the first two subdivided axes (X and Z by default), the kept ring around the focus.
     int a = -1, b = -1;
@@ -726,7 +734,8 @@ void WorldPanel::streamingSection(Scene& scene) {
             c[a] += col - r;
             if (b >= 0) c[b] += row - r; // drawn with the second axis growing downwards
             const i64 ring = std::max<i64>(std::abs(col - r), b >= 0 ? std::abs(row - r) : 0);
-            ImU32 color = IM_COL32(40, 40, 46, 255); // not loaded
+            ImU32 color = scene.isChunkLoading(c) ? IM_COL32(95, 80, 140, 255) // being prepared
+                                                  : IM_COL32(40, 40, 46, 255); // not loaded
             if (scene.isChunkLoaded(c)) {
                 color = scene.chunkOutFor(c) > Duration() ? IM_COL32(150, 110, 50, 255) // leaving (out of the kept ring)
                                                           : IM_COL32(60, 110, 160, 255); // loaded
@@ -738,7 +747,7 @@ void WorldPanel::streamingSection(Scene& scene) {
         }
     ImGui::Dummy({cell * static_cast<float>(2 * r + 1), cell * static_cast<float>(rows)});
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Around the focus chunk (white): green simulates, blue is loaded, amber is leaving, dark is not loaded");
+        ImGui::SetTooltip("Around the focus chunk (white): green simulates, blue is loaded, purple is loading, amber is leaving, dark is not loaded");
 }
 
 // ----------------------------------------------------------------- console --

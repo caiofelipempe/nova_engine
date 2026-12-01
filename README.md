@@ -491,7 +491,7 @@ renderer().addRenderPasses(nova::RenderStage::BeforeTaa, [&](nova::RenderGraphFr
   - renderização na emenda escolhível com `NOVA_WRAP_RENDER_MODES` (por triângulo, por objeto ou recortada, e voltas repetidas).
 
   Detalhes em [docs/WORLD_SPACE.md](docs/WORLD_SPACE.md#posição-em-64-bits-mundo-sempre-circular-e-worldorigin-feito).
-- **Mundo grande contínuo por blocos** (adiado: com posições `int64`, mundo circular e `WorldOrigin`, não foi preciso): blocos de 4096 m, dormência e carregamento com histerese (carrega no 5×5, descarrega fora do 7×7) e eventos de bloco para o jogo.
+- **Streaming por blocos** (feito): blocos de 256 m nos eixos escolhidos, anéis de física (3×3), carregados (5×5) e mantidos (7×7) com histerese, dormência da física fora do anel, conteúdo do jogo por `ChunkSource` (síncrono, ou `prepare` em threads de carga e `apply` no update) e o mapa no painel World. Detalhes em [docs/WORLD_SPACE.md](docs/WORLD_SPACE.md#streaming-por-blocos-feito).
 - Modelo anterior (substituído): **Mundos grandes** com posições globais inteiras (ponto fixo em `int64`, escala ajustável, bordas com volta ou barreira). O histórico está em [docs/WORLD_SPACE.md](docs/WORLD_SPACE.md).
 - **Renderização circular**: feita como opção de compilação (`NOVA_WRAP_RENDER_MODES`, `RenderSettings::wrapShift` / `wrapRepeat`), conferida em GPU. Falta o picking ciente das cópias.
 - Shaders do jogo (feitos): materiais (com recorte e transparência), vertex shaders de material, pós-processamento com profundidade, compute e RT pelos passes do jogo (`addRenderPasses`, inclusive antes do TAA).

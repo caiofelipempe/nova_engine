@@ -683,5 +683,18 @@ Cada dimensão tem literais (`nova::literals`, que vem junto com `using namespac
   descarga com atraso, dormência de corpos (pose e velocidades exatas), de personagens e de juntas.
 - **Editor:** o painel World liga o streaming e mexe nas suas opções (ajuste de execução, não salvo
   com a cena) e mostra um mapa dos blocos em volta do foco: verde simula, azul está carregado, âmbar
-  está saindo (fora do anel mantido), escuro não está carregado; o bloco do foco tem borda branca.
-- **Falta:** carga assíncrona (hoje `load` roda na thread do update, dentro do orçamento por frame).
+  está saindo (fora do anel mantido), roxo está sendo preparado, escuro não está carregado; o bloco
+  do foco tem borda branca. "Loader threads" escolhe as threads de carga.
+- **Carga assíncrona:** a fonte pode se dividir em `prepare(coord)`, que roda numa thread de carga
+  (`ChunkSettings::loaderThreads`, 1 por padrão), sem acesso à cena, e devolve os dados do bloco, e
+  `apply(scene, coord, dados)`, que cria as entidades na thread do update. `ChunkSource::async<T>`
+  dá os dados tipados. Com `prepare`, o `load` não é usado.
+  - Todos os blocos que faltam no anel carregado entram na fila de uma vez, o mais perto primeiro; os
+    prontos são aplicados o mais perto primeiro, no máximo `loadsPerFrame` por update.
+    `isChunkLoading`/`loadingChunkCount` mostram os que estão a caminho.
+  - Um bloco que sai do anel mantido antes de ser aplicado é descartado (se ainda não começou, nem é
+    preparado). Trocar a fonte, desligar o streaming ou mudar as threads também descarta a fila; a
+    cena, ao ser destruída, espera só o que está rodando.
+  - O que o `prepare` lança vai para o log e o bloco fica vazio (carregado, sem `apply`).
+  - Em que frame um bloco aparece depende das threads. Para lockstep ou replays, use
+    `loaderThreads = 0` (o `prepare` roda no update, na mesma ordem do `load`) ou o `load`.

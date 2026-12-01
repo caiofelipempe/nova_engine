@@ -1,13 +1,19 @@
 // Streaming of a large world by chunks (nova/scene/Chunks.h): the grid, loading nearest first with a
-// budget, hysteresis on borders, unloading after a delay, streamed entities, and dormant physics.
+// budget, hysteresis on borders, unloading after a delay, streamed entities, dormant physics, and
+// chunks prepared on loader threads.
 // Run: ctest --preset ... or NovaChunkTests.exe
 #include <nova/Nova.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <mutex>
 #include <set>
+#include <stdexcept>
+#include <thread>
 #include <vector>
 
 using namespace nova;
@@ -254,6 +260,164 @@ void dormantCharactersAndJoints() {
     CHECK(door.get<JointComponent>().joint && walker.transform().position.toMeters().x > 1000.2);
 }
 
+// A chunk's data as prepare makes it on a loader thread.
+struct Ground {
+    ChunkCoord coord;
+    std::thread::id preparedOn;
+};
+
+// Updates until `done` or about 5 s; the loader threads get time between updates.
+template <class Done> bool updateUntil(Scene& scene, Done done) {
+    for (int i = 0; i < 5000 && !done(); ++i) {
+        scene.update(Duration::perSecond(60));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return done();
+}
+
+void asyncLoading() {
+    Scene scene("async");
+    const std::thread::id main = std::this_thread::get_id();
+    std::mutex mutex;
+    std::vector<ChunkCoord> applied;
+    bool preparedOffMain = true, appliedOnMain = true, dataMatches = true;
+    scene.setChunkSource(ChunkSource::async<Ground>(
+        [](const ChunkCoord& c) { return Ground{c, std::this_thread::get_id()}; },
+        [&](Scene& s, const ChunkCoord& c, Ground& g) {
+            preparedOffMain &= g.preparedOn != main;
+            appliedOnMain &= std::this_thread::get_id() == main;
+            dataMatches &= g.coord == c;
+            applied.push_back(c);
+            Entity e = s.createEntity("Ground");
+            e.transform().position = GlobalPosition(c.x * 256.0 + 128.0, 0.0, c.z * 256.0 + 128.0);
+            e.add<StreamedComponent>();
+        }));
+    ChunkSettings settings = streaming(); // 5×5, 2 a frame
+    settings.loaderThreads = 2;
+    scene.setChunkStreaming(settings);
+    scene.setPhysicsFocus(GlobalPosition(100.0, 0.0, 100.0));
+    scene.update(Duration::perSecond(60));
+    CHECK(scene.loadingChunkCount() + scene.loadedChunks().size() == 25); // all asked for at once
+    size_t most = 0, before = applied.size();
+    const bool all = updateUntil(scene, [&] {
+        most = std::max(most, applied.size() - before);
+        before = applied.size();
+        return scene.loadedChunks().size() == 25;
+    });
+    CHECK(all && applied.size() == 25 && scene.loadingChunkCount() == 0);
+    CHECK(most <= 2); // the budget holds for applies too
+    CHECK(preparedOffMain && appliedOnMain && dataMatches);
+    CHECK(std::set<ChunkCoord>(applied.begin(), applied.end()).size() == 25);
+
+    // Unloading works the same for chunks that were prepared.
+    scene.setPhysicsFocus(GlobalPosition(5000.0, 0.0, 100.0));
+    for (int i = 0; i < 4; ++i) scene.update(Duration::milliseconds(600));
+    CHECK(!scene.isChunkLoaded({0, 0, 0}));
+}
+
+void asyncDropped() {
+    // Chunks still being prepared when the focus moves away (beyond the kept ring) are dropped.
+    Scene scene("dropped");
+    std::atomic<bool> gate{false};
+    std::atomic<int> prepared{0};
+    std::vector<ChunkCoord> applied;
+    scene.setChunkSource(ChunkSource::async<int>(
+        [&](const ChunkCoord&) {
+            while (!gate.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ++prepared;
+            return 0;
+        },
+        [&](Scene&, const ChunkCoord& c, int&) { applied.push_back(c); }));
+    scene.setChunkStreaming(streaming());
+    scene.setPhysicsFocus(GlobalPosition(100.0, 0.0, 100.0));
+    scene.update(Duration::perSecond(60));
+    CHECK(scene.isChunkLoading({0, 0, 0}) && !scene.isChunkLoaded({0, 0, 0}));
+    scene.setPhysicsFocus(GlobalPosition(5000.0, 0.0, 100.0)); // chunk 19: 0 to 2 are far behind
+    scene.update(Duration::perSecond(60));
+    CHECK(!scene.isChunkLoading({0, 0, 0}) && scene.loadingChunkCount() == 25);
+    gate = true;
+    updateUntil(scene, [&] { return scene.loadedChunks().size() == 25; });
+    bool onlyNear = true;
+    for (const ChunkCoord& c : applied) onlyNear &= std::abs(c.x - 19) <= 2 && std::abs(c.z) <= 2;
+    CHECK(applied.size() == 25 && onlyNear && !scene.isChunkLoaded({0, 0, 0}));
+    CHECK(prepared.load() <= 26); // at most the one that was running when the focus moved
+}
+
+void asyncFailure() {
+    // What prepare throws leaves the chunk empty (loaded, nothing applied) and the others go on.
+    Scene scene("throws");
+    std::vector<ChunkCoord> applied;
+    scene.setChunkSource(ChunkSource::async<int>(
+        [](const ChunkCoord& c) {
+            if (c == ChunkCoord{1, 0, 0}) throw std::runtime_error("bad file");
+            return 1;
+        },
+        [&](Scene&, const ChunkCoord& c, int&) { applied.push_back(c); }));
+    scene.setChunkStreaming(streaming());
+    scene.setPhysicsFocus(GlobalPosition(100.0, 0.0, 100.0));
+    CHECK(updateUntil(scene, [&] { return scene.loadedChunks().size() == 25; }));
+    CHECK(applied.size() == 24 && scene.isChunkLoaded({1, 0, 0}));
+    CHECK(std::find(applied.begin(), applied.end(), ChunkCoord{1, 0, 0}) == applied.end());
+}
+
+void preparedInline() {
+    // No loader threads: prepare runs on the update thread, nearest first, 2 a frame, like load.
+    Scene scene("inline");
+    const std::thread::id main = std::this_thread::get_id();
+    std::vector<ChunkCoord> applied;
+    bool onMain = true;
+    scene.setChunkSource(ChunkSource::async<std::thread::id>(
+        [](const ChunkCoord&) { return std::this_thread::get_id(); },
+        [&](Scene&, const ChunkCoord& c, std::thread::id& id) {
+            onMain &= id == main;
+            applied.push_back(c);
+        }));
+    ChunkSettings settings = streaming();
+    settings.loaderThreads = 0;
+    scene.setChunkStreaming(settings);
+    scene.setPhysicsFocus(GlobalPosition(100.0, 0.0, 100.0));
+    scene.update(Duration::perSecond(60));
+    CHECK(applied.size() == 2 && applied[0] == (ChunkCoord{0, 0, 0}) && scene.loadingChunkCount() == 0);
+    runUntilLoaded(scene);
+    CHECK(applied.size() == 25 && onMain);
+
+    // The same order as a synchronous source, on every run.
+    Scene sync("sync");
+    SourceLog log;
+    sync.setChunkSource(log.source());
+    sync.setChunkStreaming(streaming());
+    sync.setPhysicsFocus(GlobalPosition(100.0, 0.0, 100.0));
+    runUntilLoaded(sync);
+    CHECK(log.loads == applied);
+}
+
+void destroyedWhileLoading() {
+    // A scene destroyed (or given a new source) with chunks queued waits only for what is running.
+    std::atomic<int> applied{0};
+    {
+        Scene scene("destroyed");
+        scene.setChunkSource(ChunkSource::async<int>(
+            [](const ChunkCoord&) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                return 0;
+            },
+            [&](Scene&, const ChunkCoord&, int&) { ++applied; }));
+        scene.setChunkStreaming(streaming());
+        scene.update(Duration::perSecond(60));
+        CHECK(scene.loadingChunkCount() == 25);
+        scene.setChunkSource({}); // the queued ones are dropped
+        CHECK(scene.loadingChunkCount() == 0);
+        scene.setChunkSource(ChunkSource::async<int>(
+            [](const ChunkCoord&) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                return 0;
+            },
+            [&](Scene&, const ChunkCoord&, int&) { ++applied; }));
+        scene.update(Duration::perSecond(60));
+    }
+    CHECK(applied.load() == 0); // nothing applied after the scene is gone
+}
+
 } // namespace
 
 int main() {
@@ -268,6 +432,11 @@ int main() {
         {"unloading: after a delay out of the kept ring, streamed entities", unloading},
         {"dormancy: out of the physics ring and back as it was", dormancy},
         {"dormancy of characters and joints", dormantCharactersAndJoints},
+        {"async: prepared on loader threads, applied on the update thread", asyncLoading},
+        {"async: chunks left behind while being prepared are dropped", asyncDropped},
+        {"async: what prepare throws leaves the chunk empty", asyncFailure},
+        {"async with no loader threads: inline and in order", preparedInline},
+        {"async: a scene destroyed or given a new source while loading", destroyedWhileLoading},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;

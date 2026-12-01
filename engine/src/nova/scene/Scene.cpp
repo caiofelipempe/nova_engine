@@ -1,5 +1,7 @@
 #include "nova/scene/Scene.h"
 
+#include "nova/scene/ChunkLoader.h"
+
 #include "nova/core/Log.h"
 
 #include <algorithm>
@@ -27,6 +29,7 @@ void Scene::connectSignals() {
 }
 
 Scene::~Scene() {
+    m_chunkLoader.reset(); // waits for the chunks being prepared
     clear();
     stopSimulation();
 }

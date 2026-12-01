@@ -1,12 +1,16 @@
 // Streaming of a large world by chunks (Chunks.h): the focus chunk with hysteresis, the rings of
 // loaded and kept chunks with the game's ChunkSource, and the dormancy of what is beyond the
 // physics ring. Distances between chunks come from shortest GlobalOffsets, so the seam of the
-// circular world needs no special case.
+// circular world needs no special case. Chunks with ChunkSource::prepare are made on the
+// ChunkLoader's threads and applied on the update thread.
 #include "nova/scene/Scene.h"
 
 #include "nova/core/Log.h"
+#include "nova/scene/ChunkLoader.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <exception>
 #include <vector>
 
 namespace nova {
@@ -15,6 +19,56 @@ namespace {
 // a / b rounded down (b > 0).
 i64 floorDiv(i64 a, i64 b) { return a / b - ((a % b != 0 && a < 0) ? 1 : 0); }
 } // namespace
+
+// ------------------------------------------------------------------ loader --
+ChunkLoader::ChunkLoader(u32 threads) {
+    m_threads.reserve(threads);
+    for (u32 i = 0; i < threads; ++i) m_threads.emplace_back([this] { work(); });
+}
+
+ChunkLoader::~ChunkLoader() {
+    {
+        std::lock_guard lock(m_mutex);
+        m_stop = true;
+        m_queue.clear();
+    }
+    m_wake.notify_all();
+    for (std::thread& t : m_threads) t.join();
+}
+
+void ChunkLoader::submit(std::shared_ptr<ChunkJob> job) {
+    {
+        std::lock_guard lock(m_mutex);
+        m_queue.push_back(std::move(job));
+    }
+    m_wake.notify_one();
+}
+
+void ChunkLoader::run(ChunkJob& job) {
+    try {
+        job.data = job.prepare(job.coord);
+    } catch (const std::exception& e) {
+        job.error = e.what();
+        if (job.error.empty()) job.error = "exception";
+    } catch (...) {
+        job.error = "unknown exception";
+    }
+    job.done.store(true, std::memory_order_release);
+}
+
+void ChunkLoader::work() {
+    for (;;) {
+        std::shared_ptr<ChunkJob> job;
+        {
+            std::unique_lock lock(m_mutex);
+            m_wake.wait(lock, [&] { return m_stop || !m_queue.empty(); });
+            if (m_stop) return;
+            job = std::move(m_queue.front());
+            m_queue.pop_front();
+        }
+        if (!job->cancelled.load(std::memory_order_relaxed)) run(*job);
+    }
+}
 
 // ------------------------------------------------------------------- grid --
 i64 Scene::chunkSteps() const { return std::max<i64>(m_chunks.size.raw_value(), 1); } // Length raw = world steps
@@ -64,7 +118,13 @@ void Scene::updateFocusChunk(const GlobalPosition& focus) {
 
 // --------------------------------------------------------------------- API --
 void Scene::setChunkStreaming(const ChunkSettings& settings) {
+    const bool loaderChanged = settings.loaderThreads != m_chunks.loaderThreads;
     m_chunks = settings;
+    if (!m_chunks.enabled) cancelChunkLoads();
+    if (loaderChanged && m_chunkLoader) {
+        cancelChunkLoads(); // their jobs were queued on the old threads
+        m_chunkLoader.reset();
+    }
     m_chunks.physicsRadius = std::max(m_chunks.physicsRadius, 0);
     m_chunks.loadRadius = std::max(m_chunks.loadRadius, 0);
     m_chunks.unloadRadius = std::max(m_chunks.unloadRadius, m_chunks.loadRadius);
@@ -73,6 +133,16 @@ void Scene::setChunkStreaming(const ChunkSettings& settings) {
         if (m_chunks.enabled && m_chunks.axes[i] && m_worldSize.steps[i] % chunkSteps() != 0)
             NOVA_CORE_WARN("Scene: chunks of {} m do not divide axis {} of the world ({} m): the chunk at its seam is smaller",
                            toDouble(m_chunks.size), i, m_worldSize.size(i));
+}
+
+void Scene::setChunkSource(ChunkSource source) {
+    cancelChunkLoads(); // prepared with the previous source
+    m_chunkSource = std::move(source);
+}
+
+void Scene::cancelChunkLoads() {
+    for (auto& [c, job] : m_pendingChunks) job->cancelled.store(true, std::memory_order_relaxed);
+    m_pendingChunks.clear();
 }
 
 bool Scene::isChunkLoaded(const ChunkCoord& c) const { return m_loadedChunks.contains(c); }
@@ -94,29 +164,16 @@ bool Scene::isDormant(Entity e) const {
 void Scene::updateChunks(Duration frame) {
     if (!m_chunks.enabled) return;
     updateFocusChunk(currentFocus());
-    const GlobalPosition corner = chunkCorner(m_focusChunk);
-    const i64 s = chunkSteps();
+    loadChunks();
 
-    // Every chunk of the loaded ring (once, even when the ring is wider than a small world).
-    const i32 r = m_chunks.loadRadius;
-    const i32 rx = m_chunks.axes[0] ? r : 0, ry = m_chunks.axes[1] ? r : 0, rz = m_chunks.axes[2] ? r : 0;
-    std::vector<std::pair<i64, ChunkCoord>> wanted; // (squared distance in chunks, chunk)
-    for (i32 dx = -rx; dx <= rx; ++dx)
-        for (i32 dy = -ry; dy <= ry; ++dy)
-            for (i32 dz = -rz; dz <= rz; ++dz) {
-                const ChunkCoord c = chunkOf(corner + GlobalOffset(dx * s, dy * s, dz * s)); // around the world
-                if (m_loadedChunks.contains(c)) continue;
-                const i64 d2 = i64(dx) * dx + i64(dy) * dy + i64(dz) * dz;
-                if (std::none_of(wanted.begin(), wanted.end(), [&](const auto& w) { return w.second == c; }))
-                    wanted.emplace_back(d2, c);
-            }
-    // Nearest first (ties in a fixed order: the same on every run); at most loadsPerFrame.
-    std::sort(wanted.begin(), wanted.end());
-    const size_t budget = m_chunks.loadsPerFrame == 0 ? wanted.size() : std::min<size_t>(wanted.size(), m_chunks.loadsPerFrame);
-    for (size_t i = 0; i < budget; ++i) {
-        const ChunkCoord c = wanted[i].second;
-        m_loadedChunks[c] = {};
-        if (m_chunkSource.load) m_chunkSource.load(*this, c);
+    // Chunks still being prepared that left the kept ring: dropped (what they make is not applied).
+    for (auto it = m_pendingChunks.begin(); it != m_pendingChunks.end();) {
+        if (chunkRing(chunkCorner(it->first)) > m_chunks.unloadRadius) {
+            it->second->cancelled.store(true, std::memory_order_relaxed);
+            it = m_pendingChunks.erase(it);
+        } else {
+            ++it;
+        }
     }
 
     // Loaded chunks out of the kept ring: unloaded after unloadDelay out of it.
@@ -143,6 +200,86 @@ void Scene::updateChunks(Duration frame) {
     for (auto [e, streamed, t] : m_registry.view<StreamedComponent, TransformComponent>().each())
         if (streamed.unload && chunkRing(t.position) > m_chunks.unloadRadius && !m_loadedChunks.contains(chunkOf(t.position))) strays.push_back(e);
     for (entt::entity e : strays) destroyEntity(Entity{e, this});
+}
+
+// The chunks of the loaded ring that are not loaded: loaded (ChunkSource::load) or prepared on the
+// loader threads (ChunkSource::prepare) nearest first; those prepared are applied nearest first as
+// they get ready. At most loadsPerFrame loaded or applied in one update.
+void Scene::loadChunks() {
+    const GlobalPosition corner = chunkCorner(m_focusChunk);
+    const i64 s = chunkSteps();
+
+    // Every chunk of the loaded ring (once, even when the ring is wider than a small world).
+    const i32 r = m_chunks.loadRadius;
+    const i32 rx = m_chunks.axes[0] ? r : 0, ry = m_chunks.axes[1] ? r : 0, rz = m_chunks.axes[2] ? r : 0;
+    std::vector<std::pair<i64, ChunkCoord>> wanted; // (squared distance in chunks, chunk)
+    for (i32 dx = -rx; dx <= rx; ++dx)
+        for (i32 dy = -ry; dy <= ry; ++dy)
+            for (i32 dz = -rz; dz <= rz; ++dz) {
+                const ChunkCoord c = chunkOf(corner + GlobalOffset(dx * s, dy * s, dz * s)); // around the world
+                if (m_loadedChunks.contains(c) || m_pendingChunks.contains(c)) continue;
+                const i64 d2 = i64(dx) * dx + i64(dy) * dy + i64(dz) * dz;
+                if (std::none_of(wanted.begin(), wanted.end(), [&](const auto& w) { return w.second == c; }))
+                    wanted.emplace_back(d2, c);
+            }
+    // Nearest first (ties in a fixed order: the same on every run).
+    std::sort(wanted.begin(), wanted.end());
+    size_t budget = m_chunks.loadsPerFrame == 0 ? SIZE_MAX : m_chunks.loadsPerFrame;
+
+    const bool threaded = m_chunkSource.prepare && m_chunks.loaderThreads > 0;
+    if (!threaded) { // everything on this thread, deterministic
+        for (size_t i = 0; i < wanted.size() && budget > 0; ++i, --budget) {
+            const ChunkCoord c = wanted[i].second;
+            if (m_chunkSource.prepare) {
+                ChunkJob job;
+                job.coord = c;
+                job.prepare = m_chunkSource.prepare;
+                ChunkLoader::run(job);
+                finishChunk(c, job);
+            } else {
+                m_loadedChunks[c] = {};
+                if (m_chunkSource.load) m_chunkSource.load(*this, c);
+            }
+        }
+        return;
+    }
+
+    // Queue what is wanted, nearest first; the threads take it in that order.
+    if (!m_chunkLoader) m_chunkLoader = std::make_unique<ChunkLoader>(m_chunks.loaderThreads);
+    for (const auto& [d2, c] : wanted) {
+        auto job = std::make_shared<ChunkJob>();
+        job->coord = c;
+        job->prepare = m_chunkSource.prepare;
+        m_pendingChunks[c] = job;
+        m_chunkLoader->submit(std::move(job));
+    }
+
+    // Apply what is ready, nearest first (ties in a fixed order).
+    std::vector<std::pair<i64, ChunkCoord>> ready;
+    for (const auto& [c, job] : m_pendingChunks)
+        if (job->done.load(std::memory_order_acquire)) {
+            const ChunkCoord d = chunkDelta(chunkCorner(c));
+            ready.emplace_back(d.x * d.x + d.y * d.y + d.z * d.z, c);
+        }
+    std::sort(ready.begin(), ready.end());
+    for (size_t i = 0; i < ready.size() && budget > 0; ++i, --budget) {
+        const ChunkCoord c = ready[i].second;
+        const auto it = m_pendingChunks.find(c);
+        if (it == m_pendingChunks.end()) continue; // dropped by an apply (a new source)
+        const std::shared_ptr<ChunkJob> job = std::move(it->second);
+        m_pendingChunks.erase(it);
+        finishChunk(c, *job);
+    }
+}
+
+// A prepared chunk becomes loaded: its data applied, or nothing if prepare threw.
+void Scene::finishChunk(const ChunkCoord& c, ChunkJob& job) {
+    m_loadedChunks[c] = {};
+    if (!job.error.empty()) {
+        NOVA_CORE_ERROR("Scene: preparing chunk {}, {}, {} failed: {} (it stays empty)", c.x, c.y, c.z, job.error);
+        return;
+    }
+    if (m_chunkSource.apply) m_chunkSource.apply(*this, c, std::move(job.data));
 }
 
 // Bodies and characters beyond the physics ring leave the physics engine (their velocities kept)

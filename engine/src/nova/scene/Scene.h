@@ -22,6 +22,9 @@
 
 namespace nova {
 
+struct ChunkJob;
+class ChunkLoader;
+
 /// @brief Result of a Scene raycast or sweep.
 /// @see physics::QueryHit for how the three normals differ on edges and corners.
 struct SceneHit {
@@ -268,13 +271,18 @@ public:
     /// @brief The streaming settings.
     const ChunkSettings& chunkStreaming() const { return m_chunks; }
     /// @brief What fills and empties chunks (the game's content).
-    void setChunkSource(ChunkSource source) { m_chunkSource = std::move(source); }
+    ///        Chunks being prepared for the previous source are dropped.
+    void setChunkSource(ChunkSource source);
     /// @brief The chunk a position is in (0 on the axes that are not subdivided).
     ChunkCoord chunkOf(const GlobalPosition& p) const;
     /// @brief The chunk the rings are around (it follows the focus with hysteresis).
     ChunkCoord focusChunk() const;
     /// @brief Is the chunk loaded?
     bool isChunkLoaded(const ChunkCoord& c) const;
+    /// @brief Is the chunk being prepared on a loader thread (ChunkSource::prepare), or waiting to be applied?
+    bool isChunkLoading(const ChunkCoord& c) const { return m_pendingChunks.contains(c); }
+    /// @brief How many chunks are being prepared or waiting to be applied.
+    size_t loadingChunkCount() const { return m_pendingChunks.size(); }
     /// @brief Every loaded chunk.
     std::vector<ChunkCoord> loadedChunks() const;
     /// @brief Is the entity's body or character dormant (beyond the physics ring)?
@@ -393,6 +401,9 @@ private:
     i64 chunkRing(const GlobalPosition& p) const;
     void updateFocusChunk(const GlobalPosition& focus);
     void updateChunks(Duration frame);
+    void loadChunks();
+    void finishChunk(const ChunkCoord& c, ChunkJob& job);
+    void cancelChunkLoads();
     void updateDormancy();
     GlobalPosition currentFocus();
     void pushPhysicsFocus();
@@ -469,6 +480,8 @@ private:
         Duration outFor; // out of the kept ring for this long
     };
     std::map<ChunkCoord, LoadedChunk> m_loadedChunks;
+    std::map<ChunkCoord, std::shared_ptr<ChunkJob>> m_pendingChunks; // prepared on a loader thread
+    std::unique_ptr<ChunkLoader> m_chunkLoader;                      // made when first needed
     struct Dormant {
         SpeedVec velocity;
         AngleSpeedVec spin;
