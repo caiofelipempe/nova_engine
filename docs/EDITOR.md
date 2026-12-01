@@ -201,7 +201,7 @@ private:
 
 - `ViewportState`: retângulo da imagem, mouse, câmera e **raio do mouse no mundo** (`rayOrigin`, `rayDirection`).
 - `nova::editor::pick(...)`: entidade sob um raio (triângulos exatos das malhas; esfera pequena para luzes/câmeras), com `PickOptions::ignore`. Com `PickOptions::view = PickView::of(ctx.renderer(), vp.camera)`, escolhe as cópias do mundo circular como a imagem as mostra: nas emendas e nas voltas extras.
-- Ferramentas embutidas: **Move (W)**, **Rotate (E)**, **Scale (R)** — gizmo que move toda a seleção. Exemplo completo de pincel: `PaintTargetsTool` em [editor/app/ExamplePlugin.cpp](../editor/app/ExamplePlugin.cpp).
+- Ferramentas embutidas: **Move (W)**, **Rotate (E)**, **Scale (R)** — gizmo que move toda a seleção. Exemplo completo de pincel: `PaintTargetsTool` em [editor/game/ExamplePlugin.cpp](../editor/game/ExamplePlugin.cpp).
 
 ### Undo / redo
 

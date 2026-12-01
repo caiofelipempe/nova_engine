@@ -566,7 +566,12 @@ Substitui o toro fixo de 16 km (a volta pelo estouro do `int32`) e as bordas `Ba
   triângulo na volta do seu centróide; no `Split` e no `Crop`, só o que fica dentro da volta da
   cópia (o que foi cortado não é escolhido, e um triângulo atrás dele pode ser). As voltas extras
   também são escolhidas. Clicar em qualquer cópia seleciona a entidade, e `PickHit::point` é o
-  ponto no mundo. Luzes, câmeras e entidades sem malha seguem na cópia mais próxima da câmera.
+  ponto no mundo. As malhas vêm da mesma lista do renderer (`buildRenderScene`): as mesmas
+  entidades, na mesma ordem, na pose desenhada entre dois passos da física e com as juntas do
+  skinning. Luzes, câmeras e entidades sem malha seguem na cópia mais próxima da câmera.
+  - **Limite:** os vertex shaders de material não rodam na CPU. Uma malha deformada pelo shader é
+    escolhida na forma original e, no `Triangle`, um triângulo vai para a volta do centróide sem a
+    deformação.
 - Conferido em GPU (AMD, validação Vulkan ligada) no cenário "Tiny circular world": os três modos e
   as voltas extras desenham sem erro.
 

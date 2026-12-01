@@ -628,6 +628,37 @@ void pickingWrapCopies() {
     WorldSize::setActive({});
 }
 
+// Picking finds a falling body where it is drawn (between its last two physics steps), not at
+// its simulated pose: with and without the image.
+void pickingDrawnPose() {
+    Fixture f;
+    const MeshData cube = MeshData::cube();
+    MeshLookup meshes = [&](MeshHandle h) { return h.id == 1 ? &cube : nullptr; };
+    Entity ball = f.scene.createEntity("Ball");
+    ball.transform().position = {0.0, 20.0, 0.0};
+    ball.add<MeshComponent>(MeshHandle{1});
+    ball.add<RigidBodyComponent>();
+    ball.add<SphereColliderComponent>();
+    f.scene.startSimulation();
+    for (int i = 0; i < 30; ++i) f.scene.update(Duration::perSecond(60));
+    f.scene.update(Duration::perSecond(120)); // half a step: drawn halfway between the last two
+    const f64 drawnY = f.scene.renderTransform(ball).position.toMeters().y;
+    const f64 simulatedY = ball.transform().position.toMeters().y;
+    CHECK(drawnY - simulatedY > 0.03);
+    PickOptions plain;
+    plain.markerRadius = 0.0f;
+    PickOptions image = plain;
+    image.view = PickView{CameraData::relativeLookAt(GlobalPosition(-10.0, drawnY, 0.0), {1, 0, 0}, 1.2f, 1.0f, 0.1f, 300.0f), {}};
+    // A ray across the top of the cube as drawn: above where the simulation has it.
+    const f64 y = simulatedY + 0.5 + (drawnY - simulatedY) / 2.0;
+    for (const PickOptions& o : {plain, image}) {
+        auto hit = pick(f.scene, meshes, GlobalPosition(-10.0, y, 0.0), {1, 0, 0}, o);
+        CHECK(hit && hit->entity == ball);
+        CHECK(!pick(f.scene, meshes, GlobalPosition(-10.0, drawnY + 0.52, 0.0), {1, 0, 0}, o));
+    }
+    f.scene.stopSimulation();
+}
+
 void signals() {
     Signal<int> s;
     int sum = 0;
@@ -919,6 +950,21 @@ void pickingSkinned() {
     CHECK(hits(0.0) && !hits(5.0)); // the bind pose
     bone.transform().position = {5, 0, 0};
     CHECK(hits(5.0) && !hits(0.0)); // where it is drawn now
+    // Picked in the image: the draw list's joints, the same pose.
+    auto hitsInImage = [&](f64 x) {
+        PickOptions o = noMarkers;
+        PickView view;
+        view.camera = CameraData::relativeLookAt(GlobalPosition(x, 1.5, 10.0), {0, 0, -1}, 1.2f, 1.0f, 0.1f, 300.0f);
+        o.view = view;
+        auto hit = pick(f.scene, meshes, GlobalPosition(x, 1.5, 10.0), {0, 0, -1}, o);
+        return hit && hit->entity == body;
+    };
+    CHECK(hitsInImage(5.0) && !hitsInImage(0.0));
+    PickOptions ignoreBody = noMarkers;
+    ignoreBody.ignore = [&](Entity e) { return e == body; };
+    ignoreBody.view = PickView{CameraData::relativeLookAt(GlobalPosition(5.0, 1.5, 10.0), {0, 0, -1}, 1.2f, 1.0f, 0.1f, 300.0f), {}};
+    auto ignored = pick(f.scene, meshes, GlobalPosition(5.0, 1.5, 10.0), {0, 0, -1}, ignoreBody);
+    CHECK(!ignored || ignored->entity != body); // ignored in the image too
     std::vector<glm::mat4> joints;
     CHECK(f.scene.skinPose(body, joints) && joints.size() == 1);
     const MeshData posed = plate.posed(joints);
@@ -950,6 +996,7 @@ int main() {
         {"picking", picking},
         {"picking skinned meshes in their current pose", pickingSkinned},
         {"picking the copies a circular world draws (seams, laps, cut)", pickingWrapCopies},
+        {"picking a body where it is drawn between physics steps", pickingDrawnPose},
         {"world: the torus seam is continuous (pick, render, camera)", worldSeam},
         {"signals", signals},
         {"assets (prefabs, instantiate + undo, actions)", assets},

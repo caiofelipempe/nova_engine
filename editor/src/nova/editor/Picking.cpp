@@ -2,7 +2,7 @@
 
 #include <cmath>
 #include <algorithm>
-#include <deque>
+#include <unordered_map>
 #include <vector>
 
 namespace nova::editor {
@@ -110,53 +110,71 @@ std::optional<PickHit> pick(Scene& scene, const MeshLookup& meshes, const Global
     };
 
     std::vector<glm::mat4> joints;
-    std::deque<MeshData> posed;           // skinned meshes in their current pose
-    std::vector<DrawItem> draws;          // with the view: the meshes, `mesh` = their index here
-    std::vector<std::pair<Entity, const MeshData*>> drawn;
-    std::vector<Bounds> bounds;
-
-    for (auto [handle, t] : scene.registry().view<TransformComponent>().each()) {
+    MeshData posed; // one skinned mesh at a time, in its current pose
+    std::vector<entt::entity> candidates;
+    for (auto handle : scene.registry().view<TransformComponent>()) candidates.push_back(handle);
+    for (entt::entity handle : candidates) {
         Entity e{handle, &scene};
         if (options.ignore && options.ignore(e)) continue;
 
         const MeshComponent* mc = e.tryGet<MeshComponent>();
         const MeshData* mesh = (mc && mc->mesh && meshes) ? meshes(mc->mesh) : nullptr;
-        // Skinned: the triangles where they are drawn (the current pose), not the bind pose.
-        if (mesh && !mesh->skin.empty() && e.has<SkinComponent>() && scene.skinPose(e, joints)) mesh = &posed.emplace_back(mesh->posed(joints));
+        if (mesh && options.view) continue; // tested below, as the image draws it
         if (mesh) {
-            const glm::mat4 model = t.matrixRelativeTo(frame); // at its copy nearest `frame`
-            if (options.view) { // tested below, as drawn
-                DrawItem d;
-                d.mesh = MeshHandle{static_cast<u32>(draws.size())};
-                d.transform = model;
-                draws.push_back(d);
-                drawn.emplace_back(e, mesh);
-                bounds.push_back(mesh->bounds());
-                continue;
+            // Skinned: the triangles where they are drawn (the current pose), not the bind pose.
+            if (!mesh->skin.empty() && e.has<SkinComponent>() && scene.skinPose(e, joints)) {
+                posed = mesh->posed(joints);
+                mesh = &posed;
             }
-            if (auto hit = raycastMesh(*mesh, model, rayOrigin, dir, bestDistance)) take(e, hit->point, hit->normal, hit->distance);
+            // Where it is drawn: between the last two physics steps for what the physics moves.
+            if (auto hit = raycastMesh(*mesh, scene.renderTransform(e).matrixRelativeTo(frame), rayOrigin, dir, bestDistance))
+                take(e, hit->point, hit->normal, hit->distance);
             continue;
         }
         if (options.markerRadius <= 0.0f) continue;
-        const glm::vec3 center = (t.position - frame).toVec3();
+        const glm::vec3 center = (scene.renderTransform(e).position - frame).toVec3();
         if (auto d = rayMarker(rayOrigin, dir, center, options.markerRadius); d && *d < bestDistance) {
             const glm::vec3 p = rayOrigin + dir * *d;
             take(e, p, glm::normalize(p - center), *d);
         }
     }
-    if (!options.view || draws.empty()) return best;
+    if (!options.view) return best;
 
-    // The instances the renderer draws (the same expansion), each tested as the shader places it.
-    WrapOptions wrap = options.view->wrap;
-    wrap.size = glm::vec3(scene.worldSize().sizes());
-    wrap.worldCenter = (GlobalPosition() - frame).toVec3();
+    // The meshes exactly as the image has them: the renderer's own draw list (the same entities, in
+    // the same order, at the poses drawn between physics steps, skinned by the same joints) and its
+    // expansion into copies (bind-pose bounds, as the renderer's), each tested as the shader places it.
     const CameraData& camera = options.view->camera;
+    RenderScene image;
+    std::vector<Entity> owners;
+    scene.buildRenderScene(image, 1.0f, &camera, &owners);
+    std::unordered_map<u32, Bounds> bounds;
+    for (const DrawItem& d : image.draws)
+        if (const MeshData* m = meshes ? meshes(d.mesh) : nullptr) bounds.try_emplace(d.mesh.id, m->bounds());
+    WrapOptions wrap = options.view->wrap;
+    wrap.size = image.wrapSize;
+    wrap.worldCenter = image.worldCenter;
     std::vector<WrapInstance> instances;
-    expandWrapInstances(draws, [&](MeshHandle h) { return &bounds[h.id]; }, camera.projection * camera.view, wrap, instances);
+    expandWrapInstances(image.draws, [&](MeshHandle h) -> const Bounds* {
+        const auto it = bounds.find(h.id);
+        return it == bounds.end() ? nullptr : &it->second;
+    }, camera.projection * camera.view, wrap, instances);
+
     const bool clipped = wrap.mode == WrapShift::Split || wrap.mode == WrapShift::Crop;
+    u32 posedDraw = ~0u; // the draw `posed` holds (a draw's copies come one after the other)
     for (const WrapInstance& instance : instances) {
-        const auto& [e, mesh] = drawn[instance.draw];
-        glm::mat4 model = draws[instance.draw].transform;
+        const Entity e = owners[instance.draw];
+        if (options.ignore && options.ignore(e)) continue;
+        const DrawItem& d = image.draws[instance.draw];
+        const MeshData* mesh = meshes(d.mesh);
+        if (d.jointCount > 0 && !mesh->skin.empty()) {
+            if (posedDraw != instance.draw) {
+                joints.assign(image.joints.begin() + d.jointOffset, image.joints.begin() + d.jointOffset + d.jointCount);
+                posed = mesh->posed(joints);
+                posedDraw = instance.draw;
+            }
+            mesh = &posed;
+        }
+        glm::mat4 model = d.transform;
         model[3] += glm::vec4(instance.offset, 0.0f);
         if (auto hit = raycastDrawn(*mesh, model, instance, wrap.size, clipped, rayOrigin, dir, bestDistance))
             take(e, hit->point, hit->normal, hit->distance);
