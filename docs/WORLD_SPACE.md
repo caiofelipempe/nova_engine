@@ -460,9 +460,9 @@ As bordas `Wrap`/`Barrier` recortadas do toro saíram: veja
    em `vcpkg-configuration.json`) com `CROSS_PLATFORM_DETERMINISTIC=ON`; o CMake recusa um Jolt sem
    `JPH_CROSS_PLATFORM_DETERMINISTIC`. O teste `physics` confere um hash de estado de referência,
    gravado e igual em Debug e Release (MSVC x64); outra plataforma tem de chegar ao mesmo valor.
-7. Modo grande: as posições já são `int64` Q45.18 e a física já segue um `WorldOrigin` (seção
-   abaixo), sem flag de compilação. Falta o streaming por blocos (janela, dormência, histerese,
-   eventos `onChunkLoad`/`onChunkUnload`).
+7. ✅ Modo grande: as posições são `int64` Q45.18, a física segue um `WorldOrigin` (seção abaixo) e o
+   mundo carrega e simula por blocos em volta do foco (seção "Streaming por blocos"), sem flag de
+   compilação.
 
 ## Posição em 64 bits, mundo sempre circular e WorldOrigin (feito)
 
@@ -576,3 +576,129 @@ Substitui o toro fixo de 16 km (a volta pelo estouro do `int32`) e as bordas `Ba
   comando: `Sandbox --scenario "Tiny circular world" --wrap split|object|triangle|crop|crop-camera --laps N`. O painel também tem o `Crop`, com a escolha entre a volta do mundo e a da câmera.
 - Editor (*Game/Scenarios*): Small World (Wrap-around), Torus Seam e Tiny World (48 m). Os três
   rodam sem tela nos `ScenarioTests` (o minúsculo duas vezes, comparando o hash).
+
+## Scalar.h, Vec3, Quat e ângulos binários (feito)
+
+O `math/Fixed.h` e o `math/Rotation.h` saíram; no lugar:
+
+- **`math/Scalar.h`**: `Fixed<Int, F>` para `i8`, `i16`, `i32` (sobre o `fpm`) e `i64` (próprio: soma,
+  subtração, comparação e conversão; sem produto, que pediria 128 bits). `Q<I, F>` dá o formato pelos
+  bits inteiros e fracionários. `mul`/`div`/`convert` misturam tamanhos.
+- **Dimensões**: cada grandeza é um tipo próprio (`Fixed<Int, F, Tag>`), mesmo quando o formato
+  coincide (`Restitution` e `Unit` são Q1.30 e não se misturam). A precisão sai da regra (o menor passo
+  move no máximo 3,8 µm em 1/60 s) e o tamanho é o menor inteiro que cobre a faixa; os bits que sobram
+  vão para a fração. `Length` Q13.18, `Distance` Q14.17, `GlobalLength` Q45.18, `Speed` Q14.17,
+  `Acceleration` Q11.20, `Mass` Q17.14, `Force` Q23.8, `Unit` Q1.30, `Scale` Q11.20, `Friction` Q5.10
+  (16 bits), `Restitution` Q1.30, `Damping` Q10.21, `GravityFactor` Q5.10 (16 bits), `Frequency`
+  Q11.20, `DampingRatio` Q1.14 (16 bits). Não há mais um `Scalar` genérico: o que não é estado da
+  simulação (intensidade de luz, velocidade de animação, razões calculadas no caminho, a tangente) é
+  `float`/`double`.
+- **`Angle`**: `u32` em frações de volta (2³² = 2π, passo 1,46×10⁻⁹ rad). Dá a volta sozinho, sem
+  resto nem estouro; lido com sinal fica em [−π, π), e as comparações usam essa leitura. `Angle16`
+  guarda 16 bits para rede e arquivos compactos.
+- **`AngleSpeed`**: tipo próprio, em voltas/s Q6.25 (±64 voltas/s ≈ 400 rad/s, passo 1,9×10⁻⁷ rad/s,
+  dentro da regra dos 3,8 µm a 1 km). Só se constrói com a unidade (`fromDegreesPerSecond(90)`), e
+  `angleTurned(speed, flicks)` integra exatamente.
+- **`math/Trig.h`**: seno, cosseno, tangente e inversas de `Angle` pela biblioteca padrão em `double`,
+  quantizadas de volta para `Unit`/`Angle`. Múltiplos de 90° são exatos (o quadrante vem dos bits). A
+  biblioteca padrão não garante os mesmos bits em todo compilador: a quantização esconde quase tudo, e
+  trocar por uma versão inteira é mudar só este arquivo.
+- **`math/Vec3.h`**: `Vec3<T>` para qualquer `Fixed` (e `EulerAngles = Vec3<Angle>`).
+- **`math/Quat.h`**: `QuatT<T>` (`Quat` = Q1.30, `Quat16` = Q1.14) com tudo do antigo `Rotation.h`:
+  `EulerOrder`, `fromEuler`/`toEuler` nas seis ordens, `slerp`, `nlerp`, `angleBetween`,
+  `rotateTowards`, `renormalized`, além de eixo-ângulo, composição e rotação de vetores.
+
+Câmera (`fovY` em `Angle`, distâncias em `Length`/`Distance`), luzes (raio em `Length`; a intensidade é `float`, dado de render), `RotatorComponent`
+(`AngleSpeed`), limites e motor da hinge (`angleMin`/`angleMax`, `motorSpeed`/`motorAngle`) e o
+`maxSlope` do personagem passaram a ponto fixo, assim como o `LocalTransform` das hierarquias (posição em
+`GlobalLengthVec` Q45.18, que cabe qualquer offset, rotação `Quat`, escala `ScaleVec`; só o giro de
+offsets acima de 8 km passa por `double`). As cenas estão na versão 2 (ângulos em graus, velocidades
+angulares em graus/s); as de versão 1 são migradas na leitura.
+
+A animação também: o tempo de cada clipe é um `Duration` (avançar, dar a volta e parar nas pontas são
+exatos em flicks; clipes sincronizados seguem a fase com um arredondamento ao flick), os pesos são
+`Weight` (Q7.24, até 128: pesos relativos) e os fades `WeightRate` (Q10.21 por segundo, integrados em flicks com uma divisão
+exata). `playAnimation` recebe o fade como `Duration` e `blendAnimation` um `Weight`. As chaves dos
+clipes continuam `float` (vêm do glTF) e a mistura é feita em `double`, quantizada uma vez no
+`LocalTransform`; a velocidade de reprodução é um `float`.
+
+### Determinismo do que ficou em `double`
+O que ainda passa por `double` (mistura da animação, pesos do slerp, ângulos de Euler, offsets de mais
+de 8 km) é IEEE: soma, multiplicação, divisão e raiz dão os mesmos bits em qualquer lugar, desde que o
+compilador não funda operações (FMA) nem as reordene. A engine exige isso: `/fp:precise` no MSVC (que
+não contrai sem `/fp:contract`) e `-ffp-contract=off -fno-fast-math` no GCC e no Clang, como opções
+públicas de `NovaEngine`. A trigonometria (`Trig.h`) é a exceção que resta: vem da biblioteca padrão.
+
+O teste `physics` confere dois hashes de estado de referência, iguais em Debug e Release:
+- corpos soltos caindo e se empilhando;
+- os sistemas em volta deles: um pai que gira (Rotator) e tem escala, com filhos (um deles kinematic,
+  empurrando caixas), uma hinge com motor de velocidade e um slider com motor de posição. Antes de
+  comparar o hash, o teste confere que a cena faz o que deve (o pai a 270°, o filho no offset, a roda
+  na velocidade do motor, o carrinho no alvo).
+
+### API de física da cena em ponto fixo
+Scripts falam com a física só em ponto fixo: `addForce`/`addImpulse` em `ForceVec`, velocidades em
+`SpeedVec` e `AngleSpeedVec` (`setAngularVelocity`/`angularVelocity`), e as consultas (`raycast`,
+`sweep*`, `overlap*`) recebem direções em `UnitVec`, distâncias em `Distance`, raios e meias-alturas em
+`Length`, meias-extensões em `LengthVec` e rotações em `Quat`. O `SceneHit` devolve as normais em
+`UnitVec` e a distância em `Distance`. Números, `glm::vec3` e `glm::quat` continuam entrando direto
+(são quantizados na entrada). O contrato `physics::PhysicsWorld` segue em `float`: é a fronteira com o
+motor. O hash de estado inclui também a velocidade angular de cada corpo. O áudio guarda `minDistance`
+e `maxDistance` em `Distance`; volume e pitch são `float` (dados de áudio).
+
+### Inspector e literais de unidade
+O inspector edita campos em ponto fixo em `double` (um `float` tem 24 bits, menos que a maioria dos
+formatos), com tantas casas quanto o formato tem (até 6). Um ângulo de faixa não negativa (o limite
+superior da hinge, o campo de visão) é mostrado em [0°, 360°): 180° aparece como 180, não −180.
+
+Cada dimensão tem literais (`nova::literals`, que vem junto com `using namespace nova`): `2.5_m`,
+`50_cm`, `3_mm`, `2_km` (um `Distance`), `10_mps`, `36_kmh`, `9.81_mps2`, `70_kg`, `100_N`, `5_Hz`,
+`90_deg`, `1.57_rad`, `0.25_turn`, `120_degps`, `3_radps`, `0.5_turnps`, `60_rpm`.
+
+## Streaming por blocos (feito)
+`scene/Chunks.h` e `scene/SceneChunks.cpp`; desligado por padrão (`Scene::setChunkStreaming`).
+
+- **Grade:** blocos de 256 m (`ChunkSettings::size`, o tamanho da célula da `WorldOrigin`), nos eixos
+  escolhidos em `ChunkSettings::axes`: só X, X e Z (o padrão), X e Y, os três... Um eixo não
+  subdividido é um bloco só. `Scene::chunkOf(p)` dá o `ChunkCoord`; as distâncias entre blocos saem de
+  `GlobalOffset`s (o caminho mais curto), então a emenda do mundo circular não precisa de cuidado.
+- **Anéis em volta do bloco do foco** (o foco da física: `setPhysicsFocus`, ou a câmera principal):
+  - **física** (`physicsRadius` = 1, 3×3): corpos, personagens e juntas simulam. Os de fora ficam
+    **dormentes**: saem do Jolt, a pose fica no transform e as velocidades na cena
+    (`linearVelocity`/`setLinearVelocity` leem e escrevem nelas), e voltam como estavam. As juntas
+    esperam os dois corpos e são refeitas;
+  - **carregado** (`loadRadius` = 2, 5×5): todo bloco nele é carregado, o mais perto primeiro, no
+    máximo `loadsPerFrame` por update;
+  - **mantido** (`unloadRadius` = 3, 7×7): um bloco carregado só descarrega depois de `unloadDelay`
+    (2 s) fora dele.
+- **Histerese:** o bloco do foco só muda quando o foco passa 1/8 de bloco da divisa. Andar de um lado
+  para o outro numa divisa não carrega, descarrega nem acorda nada.
+- **Conteúdo é do jogo:** `Scene::setChunkSource({load, unload})`. `load` cria as entidades do bloco e
+  as marca com `StreamedComponent`. Ao descarregar, `unload` é chamado antes, para salvar o que mudou, e
+  as entidades marcadas que estão no bloco nesse momento (onde estão, não onde nasceram) são
+  destruídas. `StreamedComponent::unload = false` segura uma entidade (algo que o jogador carrega);
+  entidades sem o componente nunca descarregam. Uma entidade marcada que vai parar além do anel
+  mantido, num bloco não carregado, é destruída.
+- **Grade nova ou cena limpa:** mudar o tamanho do bloco ou os eixos descarrega todos os blocos pela
+  grade antiga (com `unload`), e a nova carrega de novo em volta do foco. `Scene::clear()` (que o
+  carregamento de uma cena e a volta do Play usam) esquece os blocos carregados e a fila, e eles
+  carregam de novo.
+- Testes em `tests/ChunkTests.cpp`: grade e eixos, ordem e orçamento de carga, a emenda, histerese,
+  descarga com atraso, dormência de corpos (pose e velocidades exatas), de personagens e de juntas.
+- **Editor:** o painel World liga o streaming e mexe nas suas opções (ajuste de execução, não salvo
+  com a cena) e mostra um mapa dos blocos em volta do foco: verde simula, azul está carregado, âmbar
+  está saindo (fora do anel mantido), roxo está sendo preparado, escuro não está carregado; o bloco
+  do foco tem borda branca. "Loader threads" escolhe as threads de carga.
+- **Carga assíncrona:** a fonte pode se dividir em `prepare(coord)`, que roda numa thread de carga
+  (`ChunkSettings::loaderThreads`, 1 por padrão), sem acesso à cena, e devolve os dados do bloco, e
+  `apply(scene, coord, dados)`, que cria as entidades na thread do update. `ChunkSource::async<T>`
+  dá os dados tipados. Com `prepare`, o `load` não é usado.
+  - Todos os blocos que faltam no anel carregado entram na fila de uma vez, o mais perto primeiro; os
+    prontos são aplicados o mais perto primeiro, no máximo `loadsPerFrame` por update.
+    `isChunkLoading`/`loadingChunkCount` mostram os que estão a caminho.
+  - Um bloco que sai do anel mantido antes de ser aplicado é descartado (se ainda não começou, nem é
+    preparado). Trocar a fonte, desligar o streaming ou mudar as threads também descarta a fila; a
+    cena, ao ser destruída, espera só o que está rodando.
+  - O que o `prepare` lança vai para o log e o bloco fica vazio (carregado, sem `apply`).
+  - Em que frame um bloco aparece depende das threads. Para lockstep ou replays, use
+    `loaderThreads = 0` (o `prepare` roda no update, na mesma ordem do `load`) ou o `load`.

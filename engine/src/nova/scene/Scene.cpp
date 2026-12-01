@@ -1,5 +1,7 @@
 #include "nova/scene/Scene.h"
 
+#include "nova/scene/ChunkLoader.h"
+
 #include "nova/core/Log.h"
 
 #include <algorithm>
@@ -27,6 +29,7 @@ void Scene::connectSignals() {
 }
 
 Scene::~Scene() {
+    m_chunkLoader.reset(); // waits for the chunks being prepared
     clear();
     stopSimulation();
 }
@@ -87,6 +90,7 @@ void Scene::clear() {
         for (auto& s : sc.scripts)
             if (s->m_created) s->onDestroy();
     m_registry.clear();
+    resetChunks(); // their entities are gone: loaded again around the focus
 }
 
 void Scene::resetStorage() {
@@ -98,6 +102,7 @@ void Scene::resetStorage() {
 void Scene::update(Duration frame) {
     activateWorld(); // positions go around this scene's world
     m_time += frame;
+    updateChunks(frame); // the chunks around the focus, loaded before scripts see them
 
     updateTransforms(); // links made since the last update (loaded, set by tools) before scripts move parents
 
@@ -121,8 +126,8 @@ void Scene::update(Duration frame) {
 
     // Built-in systems.
     for (auto [e, t, r] : m_registry.view<TransformComponent, RotatorComponent>().each()) {
-        const f64 angle = toDouble(r.speed) * frame.seconds(); // exact frame time, no float in between
-        t.rotation = (TransformComponent::turn(angle, r.axis.toDouble()) * t.rotation).normalized();
+        // The exact turn of this frame (fixed point: integer flicks, binary angles that wrap by themselves).
+        t.rotate(angleTurned(r.speed, frame.flicks()), r.axis);
     }
 
     updateAnimations(frame); // clips set their nodes' offsets from their parents
@@ -158,8 +163,10 @@ bool Scene::buildRenderScene(RenderScene& out, f32 aspect, const CameraData* cam
         auto& c = cam.get<CameraComponent>();
         // Camera-relative: the camera is the frame's origin, everything else is measured from it.
         out.camera = c.projection == CameraProjection::Orthographic
-                         ? CameraData::relativeOrthographic(t.position, t.orientation(), c.orthoSize, aspect, c.nearClip, c.farClip)
-                         : CameraData::relative(t.position, t.orientation(), c.fovY, aspect, c.nearClip, c.farClip);
+                         ? CameraData::relativeOrthographic(t.position, t.orientation(), toFloat(c.orthoSize), aspect,
+                                                            toFloat(c.nearClip), toFloat(c.farClip))
+                         : CameraData::relative(t.position, t.orientation(), c.fovY.radiansF(), aspect, toFloat(c.nearClip),
+                                                toFloat(c.farClip));
         hasCamera = true;
     }
 
@@ -177,7 +184,8 @@ bool Scene::buildRenderScene(RenderScene& out, f32 aspect, const CameraData* cam
     TransformComponent drawn;
     for (auto [e, t, l] : m_registry.view<TransformComponent, PointLightComponent>().each()) {
         const TransformComponent& at = drawnPose(e, t, drawn) ? drawn : t;
-        out.pointLights.push_back({(at.position - out.camera.origin).toVec3(), l.radius, l.color, l.intensity, l.castShadows});
+        out.pointLights.push_back(
+            {(at.position - out.camera.origin).toVec3(), toFloat(l.radius), l.color, l.intensity, l.castShadows});
     }
 
     for (auto [e, t, m] : m_registry.view<TransformComponent, MeshComponent>().each()) {

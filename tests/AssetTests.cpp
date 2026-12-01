@@ -246,7 +246,7 @@ void prefabs() {
     Scene scene;
     Entity a = scene.createEntity("Base");
     a.transform().position = {10, 0, 5};
-    a.add<RotatorComponent>(glm::vec3(0, 1, 0), 2.5f);
+    a.add<RotatorComponent>(glm::vec3(0, 1, 0), AngleSpeed::fromRadiansPerSecond(2.5));
     Entity b = scene.createEntity("Top");
     b.transform().position = {10, 2, 5};
     b.transform().scale = glm::vec3(0.5f);
@@ -272,7 +272,7 @@ void prefabs() {
         CHECK(first[1].transform().position == glm::vec3(0, 3, 0));  // relative offset kept
         CHECK(second[1].transform().position == glm::vec3(-4, 2, 0));
         CHECK(first[1].transform().scale == glm::vec3(0.5f));
-        CHECK(first[0].has<RotatorComponent>() && first[0].get<RotatorComponent>().speed == 2.5f);
+        CHECK(first[0].has<RotatorComponent>() && first[0].get<RotatorComponent>().speed == AngleSpeed::fromRadiansPerSecond(2.5));
     CHECK(db.animationNames(*guid).empty()); // a prefab has no clips
         CHECK(first[0].uuid() != second[0].uuid() && first[0].uuid() != a.uuid()); // fresh UUIDs
         CHECK(first[0].get<PrefabInstanceComponent>().asset == *guid);
@@ -435,7 +435,7 @@ void nodeAnimation() {
     CHECK(glm::length((frameE.transform().position - GlobalPosition(20, 1.5, 0)).toMeters()) < 1e-4);
     // Loops; paused holds; faster.
     scene.update(Duration::fromSeconds(1.0)); // 2.5 s ≡ 0.5 s
-    CHECK(std::abs(root.get<AnimatorComponent>().time - 0.5) < 1e-9 && std::abs(angleOf(hingeE) - 22.5f) < 0.01f);
+    CHECK(std::abs(root.get<AnimatorComponent>().time.seconds() - 0.5) < 1e-9 && std::abs(angleOf(hingeE) - 22.5f) < 0.01f);
     root.get<AnimatorComponent>().playing = false;
     scene.update(Duration::fromSeconds(1.0));
     CHECK(std::abs(angleOf(hingeE) - 22.5f) < 0.01f);
@@ -604,7 +604,7 @@ void animationMixing() {
     scene.playAnimation(root, idle);
     scene.update(Duration::fromSeconds(0.1));
     CHECK(std::abs(x()) < 1e-6);
-    scene.playAnimation(root, walk, 1.0f);
+    scene.playAnimation(root, walk, Duration::seconds(1));
     scene.update(Duration::fromSeconds(0.5));
     CHECK(std::abs(x() - 5.0) < 1e-4 && root.get<AnimatorComponent>().layers.size() == 1);
     scene.update(Duration::fromSeconds(0.6));
@@ -612,11 +612,21 @@ void animationMixing() {
     scene.playAnimation(root, idle); // no fade: at once
     scene.update(Duration::fromSeconds(0.1));
     CHECK(std::abs(x()) < 1e-6);
+    // A long frame (a 5 s hitch) finishes a 4 s fade like short ones do.
+    scene.playAnimation(root, walk, Duration::seconds(4));
+    scene.update(Duration::seconds(5));
+    CHECK(std::abs(x() - 10.0) < 1e-4 && root.get<AnimatorComponent>().layers.empty());
+    scene.playAnimation(root, idle);
+    scene.update(Duration::fromSeconds(0.1));
+    CHECK(std::abs(x()) < 1e-6);
 
     // Mixing by weight (relative to the main clip's 1): a quarter of walk in idle = 2 m.
     scene.blendAnimation(root, walk, 0.25f);
     scene.update(Duration::fromSeconds(0.1));
     CHECK(std::abs(x() - 2.0) < 1e-4);
+    scene.blendAnimation(root, walk, 20.0f); // weights over 8: 20 to 1
+    scene.update(Duration::fromSeconds(0.1));
+    CHECK(std::abs(x() - 200.0 / 21.0) < 1e-4);
     scene.blendAnimation(root, walk, 1.0f); // a new weight: half and half
     scene.update(Duration::fromSeconds(0.1));
     CHECK(std::abs(x() - 5.0) < 1e-4 && root.get<AnimatorComponent>().layers.size() == 1);
@@ -641,13 +651,13 @@ void animationMixing() {
     scene.blendAnimation(root, fast, 1.0f, true);
     scene.update(Duration::fromSeconds(0.5)); // a quarter of the main clip
     const auto& anim = root.get<AnimatorComponent>();
-    CHECK(std::abs(anim.time - 0.5) < 1e-9 && std::abs(anim.layers[0].time - 0.125) < 1e-9);
+    CHECK(anim.time == Duration::milliseconds(500) && anim.layers[0].time == Duration::milliseconds(125));
 
     scene.blendAnimation(root, fast, 0.0f);
 
     // By reference: the clip the animator saves.
     scene.setAnimationSource([&](const std::string& ref) { return ref == "test:walk" ? walk : nullptr; });
-    scene.playAnimation(root, std::string("test:walk"), 0.2f);
+    scene.playAnimation(root, std::string("test:walk"), Duration::milliseconds(200));
     CHECK(root.get<AnimatorComponent>().clip == "test:walk" && root.get<AnimatorComponent>().data == walk);
     scene.update(Duration::fromSeconds(1.0));
     CHECK(std::abs(x() - 10.0) < 1e-4);
@@ -681,7 +691,7 @@ void boneMasks() {
     hips.setParent(root);
     Entity arm = scene.createEntity("Arm");
     arm.setParent(hips);
-    auto localX = [&](Entity e) { return scene.localTransform(e).position.x; };
+    auto localX = [&](Entity e) { return toDouble(scene.localTransform(e).position.x); };
     auto walk = clip2("walk", 10.0f, 1.0f), wave = clip2("wave", -10.0f, 5.0f);
     scene.playAnimation(root, walk);
 
@@ -722,8 +732,8 @@ void boneMasks() {
     turn.mask = {"Hips/Arm"};
     scene.blendAnimation(root, clip2("aside", 90.0f, 90.0f, true), turn);
     scene.update(Duration::fromSeconds(0.1));
-    CHECK(std::abs(glm::degrees(glm::angle(glm::quat(scene.localTransform(arm).rotation))) - 45.0f) < 0.01f);
-    CHECK(std::abs(glm::degrees(glm::angle(glm::quat(scene.localTransform(hips).rotation)))) < 0.01f);
+    CHECK(std::abs(glm::degrees(glm::angle(scene.localTransform(arm).rotation.toGlm())) - 45.0f) < 0.01f);
+    CHECK(std::abs(glm::degrees(glm::angle(scene.localTransform(hips).rotation.toGlm()))) < 0.01f);
 }
 
 struct EventLog : Script {
@@ -770,7 +780,7 @@ void animationEvents() {
 
     // Without looping: once to the end, then nothing while it holds there.
     e.get<AnimatorComponent>().speed = 1;
-    scene.playAnimation(e, clip, 0.0f, false);
+    scene.playAnimation(e, clip, Duration(), false);
     scene.update(Duration::fromSeconds(2.0));
     CHECK(seen() == "start 0, step 0, step 1");
     scene.update(Duration::fromSeconds(1.0));
@@ -783,7 +793,7 @@ void animationEvents() {
     scene.playAnimation(e, clip);
     scene.update(Duration::fromSeconds(0.1));
     seen();
-    scene.playAnimation(e, other, 1.0f); // walk fades out: its steps are not heard
+    scene.playAnimation(e, other, Duration::seconds(1)); // walk fades out: its steps are not heard
     scene.update(Duration::fromSeconds(0.6));
     CHECK(seen() == "breath 0");
     AnimationMix loud;
