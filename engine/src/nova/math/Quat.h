@@ -39,8 +39,8 @@ constexpr EulerOrder kDefaultEulerOrder = EulerOrder::YXZ;
 const char* eulerOrderName(EulerOrder order);
 
 namespace detail {
-// Euler angles in radians that rebuild the unit quaternion `q` in `order` (in double).
-glm::dvec3 eulerFromQuat(const glm::dquat& q, EulerOrder order);
+// Euler angles that rebuild the unit quaternion `q` in `order` (matrix in double, angles in integers).
+EulerAngles eulerFromQuat(const glm::dquat& q, EulerOrder order);
 } // namespace detail
 
 /// @brief A rotation: a unit quaternion of fixed-point components `T` (Q1.30 by default, |c| < 2).
@@ -147,7 +147,7 @@ struct QuatT {
     /// @{
     /// @brief Euler angles that rebuild this rotation in `order`.
     EulerAngles toEuler(EulerOrder order = kDefaultEulerOrder) const {
-        return EulerAngles(detail::eulerFromQuat(toDouble(), order));
+        return detail::eulerFromQuat(toDouble(), order);
     }
     /// @brief toEuler() in degrees (editor, scene files).
     glm::dvec3 toEulerDegrees(EulerOrder order = kDefaultEulerOrder) const {
@@ -252,19 +252,28 @@ constexpr QuatT<T> nlerp(const QuatT<T>& a, const QuatT<T>& b, Unit t) {
 }
 
 /// @brief Spherical interpolation along the shortest arc: constant angular speed. `t` in [0, 1].
-///        The weights come from the standard library (see Trig.h), the blend is fixed point.
+///        All integer (Trig.h): the weights sin((1 − t)θ) / sin θ and sin(tθ) / sin θ come from
+///        Q2.62 sines and an exact division, the blend is fixed point.
 template <typename T>
 QuatT<T> slerp(const QuatT<T>& a, const QuatT<T>& b, Unit t) {
     QuatT<T> to = b;
-    f64 cosAngle = toDouble(dot(a, b));
-    if (cosAngle < 0.0) { // q and −q are the same rotation: take the short way
+    Unit cosAngle = dot(a, b);
+    if (cosAngle < Unit(0)) { // q and −q are the same rotation: take the short way
         to = -b;
         cosAngle = -cosAngle;
     }
-    if (cosAngle > 0.9995) return nlerp(a, to, t); // nearly equal: nlerp is exact enough
-    const f64 angle = std::acos(cosAngle > 1.0 ? 1.0 : cosAngle);
-    const f64 s = std::sin(angle), td = toDouble(t);
-    const Unit wa = toFixed<Unit>(std::sin((1.0 - td) * angle) / s), wb = toFixed<Unit>(std::sin(td * angle) / s);
+    constexpr i64 kNlerpAbove = 1073204953; // 0.9995 in Q1.30
+    if (cosAngle.raw_value() > kNlerpAbove) return nlerp(a, to, t); // nearly equal: nlerp is exact enough
+    const i64 angle = acos(cosAngle).raw(); // (0°, 90°]
+    const i64 tr = t.raw_value(), one = i64(1) << fractionBits<Unit>;
+    i64 s, c;
+    detail::sinCosQ62(Angle::fromRaw(static_cast<u32>(angle)), s, c);
+    auto weight = [&](i64 part) { // sin(part·θ) / sin θ in Q1.30, part in Q1.30
+        i64 sp, cp;
+        detail::sinCosQ62(Angle::fromRaw(static_cast<u32>(detail::roundShift<int(fractionBits<Unit>)>(angle * part))), sp, cp);
+        return fromRaw<Unit>(detail::divShiftRound(sp, s, int(fractionBits<Unit>)));
+    };
+    const Unit wa = weight(one - tr), wb = weight(tr);
     auto m = [&](T p, T q) { return fromRaw<T>(detail::roundShift<int(fractionBits<Unit>)>(
                                  static_cast<i64>(p.raw_value()) * wa.raw_value() + static_cast<i64>(q.raw_value()) * wb.raw_value())); };
     return QuatT<T>::fromComponents(m(a.w, to.w), m(a.x, to.x), m(a.y, to.y), m(a.z, to.z)).renormalized();

@@ -162,6 +162,21 @@ void interpolation() {
     CHECK(std::abs(degreesBetween(a, slerp(a, b, Unit(0.5))) - 60.0) < 1e-5);
     CHECK(sameRotation(slerp(a, -b, Unit(0.5)), slerp(a, b, Unit(0.5))));
     CHECK(std::abs(glm::length(slerp(a, b, Unit(0.37)).toDouble()) - 1.0) < 1e-8);
+    // Integer weights (Trig.h): random pairs and t, against glm's slerp in double.
+    std::mt19937 rng(41);
+    std::uniform_real_distribution<f64> u(-1.0, 1.0), ut(0.0, 1.0);
+    f64 worst = 0.0;
+    for (int i = 0; i < 2000; ++i) {
+        const Quat p(glm::normalize(glm::dquat(u(rng), u(rng), u(rng), u(rng))));
+        const Quat q(glm::normalize(glm::dquat(u(rng), u(rng), u(rng), u(rng))));
+        const Unit t = toFixed<Unit>(ut(rng));
+        glm::dquat to = q.toDouble();
+        if (glm::dot(p.toDouble(), to) < 0.0) to = -to;
+        const glm::dquat ref = glm::slerp(p.toDouble(), to, toDouble(t));
+        const glm::dquat got = slerp(p, q, t).toDouble();
+        worst = std::max(worst, glm::length(got - (glm::dot(got, ref) < 0.0 ? -ref : ref)));
+    }
+    CHECK(worst < 1e-8); // a few steps of Q1.30 (9.3e-10)
     // nlerp: same path and endpoints, unit length, not constant speed.
     CHECK(sameRotation(nlerp(a, b, Unit(1)), b) && std::abs(glm::length(nlerp(a, b, Unit(0.5)).toDouble()) - 1.0) < 1e-8);
     CHECK(sameRotation(nlerp(a, b, Unit(0.5)), slerp(a, b, Unit(0.5)))); // the midpoint coincides
