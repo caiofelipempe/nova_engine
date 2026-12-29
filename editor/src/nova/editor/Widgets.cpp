@@ -1,5 +1,6 @@
 #include "nova/editor/Widgets.h"
 
+#include "nova/core/Paths.h"
 #include "nova/editor/EditorContext.h"
 #include "nova/editor/Registry.h"
 #include "nova/reflect/Reflect.h"
@@ -188,7 +189,7 @@ bool reflectedField(const reflect::TypeInfo& owner, const reflect::FieldInfo& f,
                 }
                 for (const AssetRecord& r : db.assets()) {
                     if (r.type != "Texture") continue;
-                    if (ImGui::Selectable(r.path.generic_string().c_str(), t && db.textureRef(t) == AssetDatabase::makeRef(r.guid))) {
+                    if (ImGui::Selectable(genericPathToUtf8(r.path).c_str(), t && db.textureRef(t) == AssetDatabase::makeRef(r.guid))) {
                         if (const AssetData* d = db.load(r.guid); d && !d->textures.empty()) {
                             t = d->textures[0];
                             changed = true;
@@ -243,7 +244,7 @@ bool reflectedField(const reflect::TypeInfo& owner, const reflect::FieldInfo& f,
                 for (const AssetRecord& r : db.assets()) {
                     if (r.type != "Shader") continue;
                     if (stageOf(r.path) != wanted) continue;
-                    if (ImGui::Selectable(r.path.generic_string().c_str(), sh && db.shaderRef(sh) == AssetDatabase::makeRef(r.guid)))
+                    if (ImGui::Selectable(genericPathToUtf8(r.path).c_str(), sh && db.shaderRef(sh) == AssetDatabase::makeRef(r.guid)))
                         pick(r.guid);
                 }
                 ImGui::EndCombo();

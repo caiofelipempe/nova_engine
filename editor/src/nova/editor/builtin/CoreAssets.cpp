@@ -1,6 +1,7 @@
 #include "nova/editor/builtin/CoreAssets.h"
 
 #include "nova/core/Application.h"
+#include "nova/core/Paths.h"
 #include "nova/core/Log.h"
 #include "nova/editor/EditorContext.h"
 
@@ -27,7 +28,7 @@ bool containsNoCase(const std::string& haystack, const char* needle) {
     return it != haystack.end();
 }
 
-std::string parentOf(const AssetRecord& r) { return r.path.parent_path().generic_string(); }
+std::string parentOf(const AssetRecord& r) { return genericPathToUtf8(r.path.parent_path()); }
 
 const char* typeTag(const std::string& type) {
     if (type == "Texture") return "[T]";
@@ -42,7 +43,7 @@ const char* typeTag(const std::string& type) {
 std::set<std::string> folders(const AssetDatabase& db) {
     std::set<std::string> out;
     for (const AssetRecord& r : db.assets())
-        for (fs::path p = r.path.parent_path(); !p.empty(); p = p.parent_path()) out.insert(p.generic_string());
+        for (fs::path p = r.path.parent_path(); !p.empty(); p = p.parent_path()) out.insert(genericPathToUtf8(p));
     return out;
 }
 
@@ -125,7 +126,7 @@ void AssetBrowserPanel::onImGui(EditorContext& ctx) {
     ImGui::SetNextItemWidth(220.0f);
     ImGui::InputTextWithHint("##filter", "Search all folders...", m_filter, sizeof(m_filter));
     ImGui::SameLine();
-    ImGui::TextDisabled("%s  (%zu assets)", db.root().string().c_str(), db.assets().size());
+    ImGui::TextDisabled("%s  (%zu assets)", pathToUtf8(db.root()).c_str(), db.assets().size());
     ImGui::Separator();
 
     if (db.root().empty()) {
@@ -144,7 +145,7 @@ void AssetBrowserPanel::onImGui(EditorContext& ctx) {
 void AssetBrowserPanel::drawFolderTree(EditorContext& ctx) {
     const std::set<std::string> all = folders(ctx.assets());
     std::map<std::string, std::vector<std::string>> children; // parent → child folders
-    for (const std::string& f : all) children[fs::path(f).parent_path().generic_string()].push_back(f);
+    for (const std::string& f : all) children[genericPathToUtf8(pathFromUtf8(f).parent_path())].push_back(f);
 
     auto draw = [&](auto& self, const std::string& path, const char* label) -> void {
         const auto it = children.find(path);
@@ -157,7 +158,7 @@ void AssetBrowserPanel::drawFolderTree(EditorContext& ctx) {
         if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) folder = path;
         if (open) {
             if (!leaf)
-                for (const std::string& c : it->second) self(self, c, fs::path(c).filename().string().c_str());
+                for (const std::string& c : it->second) self(self, c, pathToUtf8(pathFromUtf8(c).filename()).c_str());
             ImGui::TreePop();
         }
     };
@@ -172,10 +173,10 @@ void AssetBrowserPanel::drawFiles(EditorContext& ctx) {
     if (!searching) {
         if (!folder.empty() && ImGui::Selectable("[..]", false, ImGuiSelectableFlags_AllowDoubleClick) &&
             ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-            folder = fs::path(folder).parent_path().generic_string();
+            folder = genericPathToUtf8(pathFromUtf8(folder).parent_path());
         for (const std::string& f : folders(db)) {
-            if (fs::path(f).parent_path().generic_string() != folder) continue;
-            const std::string label = "[/] " + fs::path(f).filename().string();
+            if (genericPathToUtf8(pathFromUtf8(f).parent_path()) != folder) continue;
+            const std::string label = "[/] " + pathToUtf8(pathFromUtf8(f).filename());
             if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick) &&
                 ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
                 folder = f;
@@ -183,9 +184,9 @@ void AssetBrowserPanel::drawFiles(EditorContext& ctx) {
     }
 
     for (const AssetRecord& r : db.assets()) {
-        if (searching ? !containsNoCase(r.path.generic_string(), m_filter) : parentOf(r) != folder) continue;
+        if (searching ? !containsNoCase(genericPathToUtf8(r.path), m_filter) : parentOf(r) != folder) continue;
         ImGui::PushID(static_cast<int>(r.guid ^ (r.guid >> 32)));
-        const std::string label = std::string(typeTag(r.type)) + " " + (searching ? r.path.generic_string() : r.fileName());
+        const std::string label = std::string(typeTag(r.type)) + " " + (searching ? genericPathToUtf8(r.path) : r.fileName());
         if (ImGui::Selectable(label.c_str(), m_selected == r.guid, ImGuiSelectableFlags_AllowDoubleClick)) {
             m_selected = r.guid;
             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) runFirstAction = r.guid;
@@ -197,7 +198,7 @@ void AssetBrowserPanel::drawFiles(EditorContext& ctx) {
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
             ImGui::BeginTooltip();
-            ImGui::Text("%s  (%s)", r.path.generic_string().c_str(), r.type.c_str());
+            ImGui::Text("%s  (%s)", genericPathToUtf8(r.path).c_str(), r.type.c_str());
             ImGui::TextDisabled("%s%s", AssetDatabase::makeRef(r.guid).c_str(), db.isLoaded(r.guid) ? "  loaded" : "");
             if (r.type == "Texture")
                 if (rhi::TextureHandle tex = firstTexture(ctx, r.guid); tex && ctx.app().imgui())
@@ -331,13 +332,13 @@ void CoreAssetsPlugin::drawPrompt(EditorContext& ctx) {
         if (m_prompt == Prompt::Import) {
             std::string path = m_path; // tolerate quotes from "Copy as path"
             std::erase(path, '"');
-            guid = ctx.assets().import(path, m_folder, &error);
+            guid = ctx.assets().import(pathFromUtf8(path), pathFromUtf8(m_folder), &error);
             if (guid && m_panel) {
                 if (const AssetRecord* rec = ctx.assets().find(*guid)) m_panel->folder = parentOf(*rec);
             }
         } else {
-            guid = ctx.assets().createPrefab(ctx.selection(), m_path, &error);
-            if (guid) NOVA_CORE_INFO("Prefab saved: {}", ctx.assets().find(*guid)->path.generic_string());
+            guid = ctx.assets().createPrefab(ctx.selection(), pathFromUtf8(m_path), &error);
+            if (guid) NOVA_CORE_INFO("Prefab saved: {}", genericPathToUtf8(ctx.assets().find(*guid)->path));
         }
         if (guid) {
             m_prompt = Prompt::None;

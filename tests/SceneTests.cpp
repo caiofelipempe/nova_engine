@@ -214,6 +214,58 @@ void forwardCompatibility() {
     CHECK(!deserializeScene(s, "{ not json", {}, &error) && error == "invalid JSON");
     CHECK(!deserializeScene(s, R"({"format": "other"})", {}, &error));
     CHECK(!deserializeScene(s, R"({"format": "nova.scene", "version": 99})", {}, &error));
+
+    // Malformed files are errors, not exceptions, and leave the scene as it was.
+    Scene kept("Kept");
+    kept.createEntity("Here");
+    for (const char* bad : {R"({"format": 5})", R"({"format": "nova.scene", "version": "2", "entities": []})",
+                            R"({"format": "nova.scene", "version": 2, "entities": {}})",
+                            R"({"format": "nova.scene", "version": 2, "entities": [5]})",
+                            R"({"format": "nova.scene", "version": 2, "entities": [{"components": "x"}]})",
+                            R"({"format": "nova.scene", "version": 2, "entities": [{"components": {}}, {"scripts": [{"type": 5}]}]})",
+                            R"({"format": "nova.scene", "version": 2, "entities": [{"scripts": [5]}]})"}) {
+        error.clear();
+        CHECK(!deserializeScene(kept, bad, {}, &error) && !error.empty());
+        CHECK(kept.name() == "Kept" && kept.findEntity("Here").valid());
+    }
+    CHECK(deserializeScene(kept, R"({"format": "nova.scene", "version": 2, "world": {"axes": [{"size": 30, "edge": 5}]}})"));
+    for (const char* bad : {R"({"format": "nova.prefab", "version": "2", "entities": []})",
+                            R"({"format": "nova.prefab", "version": 2, "entities": [{}, {"components": 5}]})",
+                            R"({"format": "nova.prefab", "version": 2, "entities": [{"prefabId": "x"}]})"}) {
+        Scene into;
+        error.clear();
+        CHECK(instantiatePrefab(into, bad, {}, {}, &error).empty() && !error.empty());
+        CHECK(into.registry().view<IdComponent>().empty());
+    }
+}
+
+void safeSaving() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "nova_scene_saving";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    // A file name with accents (and outside the system code page) is the scene's name, in UTF-8.
+    const fs::path path = dir / fs::path(u8"cen\u00e1rio \u65e5.scene.json");
+    Scene a;
+    a.createEntity("One");
+    CHECK(saveScene(a, path));
+    CHECK(loadScene(a, path) && a.name() == pathToUtf8(fs::path(u8"cen\u00e1rio \u65e5")));
+    CHECK(saveScene(a, path) && loadScene(a, path) && a.findEntity("One").valid());
+    // Text that is not UTF-8 does not stop the save.
+    a.createEntity("caf\xe9");
+    CHECK(saveScene(a, path) && loadScene(a, path) && a.findEntity("One").valid());
+    CHECK(a.findEntity("caf\xef\xbf\xbd").valid());
+    CHECK(!serializeEntity(a.findEntity("One")).empty());
+    // A save that fails leaves the previous file, and nothing beside it.
+    const fs::path blocked = dir / "blocked.scene.json";
+    fs::create_directories(blocked / "inside"); // a folder there: the file cannot take its place
+    std::string error;
+    CHECK(!saveScene(a, blocked, {}, &error) && !error.empty());
+    CHECK(fs::is_directory(blocked / "inside") && !fs::exists(dir / "blocked.scene.json.tmp"));
+    CHECK(!saveScene(a, dir / "missing" / "x.scene.json", {}, &error));
+    CHECK(std::distance(fs::directory_iterator(dir), fs::directory_iterator()) == 2);
+    fs::remove_all(dir, ec);
 }
 
 void files() {
@@ -654,6 +706,7 @@ int main() {
         {"meshes by name", meshNames},
         {"forward compatibility and errors", forwardCompatibility},
         {"files", files},
+        {"saving: names in UTF-8, the previous file kept on failure", safeSaving},
         {"duplication", duplication},
         {"floats are short and exact", floatsShortAndExact},
         {"fixed-point fields: reflection, short decimals, exact round trips", fixedPointFields},

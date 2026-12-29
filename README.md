@@ -8,7 +8,7 @@ Engine 3D em C++20, distribuída como **biblioteca** (`Nova::Engine`). Usa Vulka
 #include <nova/Nova.h>
 
 struct Spin : nova::Script {                       // lógica de gameplay por entidade
-    void onUpdate(float dt) override { transform().rotateLocal(dt, {0, 1, 0}); }
+    void onUpdate(float dt) override { transform().rotateLocal(nova::Angle::fromRadians(dt), nova::UnitVec(0, 1, 0)); }
 };
 
 struct MyGame : nova::GameLayer {                  // já atualiza e renderiza a Scene
@@ -19,7 +19,7 @@ struct MyGame : nova::GameLayer {                  // já atualiza e renderiza a
 
         auto sun = scene().createEntity("Sun");
         sun.add<nova::DirectionalLightComponent>();
-        sun.transform().rotation = {glm::radians(-45.0f), 0, 0};
+        sun.transform().rotation = nova::Quat::aroundX(nova::Angle::fromDegrees(-45));
 
         auto box = scene().createEntity("Box");
         box.add<nova::MeshComponent>(renderer().cube());
@@ -85,7 +85,7 @@ engine/src/nova/
   rhi/        Device, CommandList (interfaces)  → vulkan/ (backend Vulkan)
   renderer/   Renderer, RenderView, Mesh (+ raycast CPU), DebugDraw, ShaderLibrary — só fala com o RHI
   scene/      Scene (EnTT), Entity, Components, Script, GameLayer, SceneSerializer (JSON)
-  physics/    PhysicsWorld (interface)          → jolt/ (backend Jolt)
+  physics/    PhysicsWorld (interface)          → backend/jolt/ (backend Jolt)
   reflect/    reflexão de tipos (componentes, scripts, structs, enums)
   assets/     AssetDatabase (GUIDs em .meta, importadores), glTF (cgltf), imagens (stb_image)
   ui/         tema/fontes do ImGui

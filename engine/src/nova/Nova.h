@@ -49,6 +49,7 @@
 
 #include "nova/assets/AssetDatabase.h"
 #include "nova/core/Module.h"
+#include "nova/core/Paths.h"
 #include "nova/platform/DynamicLibrary.h"
 #include "nova/assets/GltfLoader.h"
 

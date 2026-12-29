@@ -1,6 +1,7 @@
 #include "nova/scene/SceneSerializer.h"
 
 #include "nova/core/Log.h"
+#include "nova/core/Paths.h"
 #include "nova/reflect/Reflect.h"
 #include "nova/renderer/Renderer.h"
 
@@ -30,6 +31,10 @@ constexpr const char* kPrefabFormat = "nova.prefab";
 // 2: angles are binary (Angle, in degrees in files; angular speeds in degrees per second), hinge
 //    limits and motors have their own fields. Version 1 files are migrated when read.
 constexpr int kVersion = 2;
+
+// Text that is not UTF-8 (a name from an old file or a tool) is written with U+FFFD in its place: a
+// bad name must not keep the scene from being saved.
+std::string dumpJson(const Json& j, int indent) { return j.dump(indent, ' ', false, Json::error_handler_t::replace); }
 
 // ---------------------------------------------------------------- writing --
 Json writeObject(const reflect::TypeInfo& type, void* object, const SerializeOptions& opt);
@@ -364,7 +369,7 @@ WorldSize readWorld(const Json& j) {
         const Json& a = j["axes"][i];
         if (!a.is_object() || !a.contains("size") || !a["size"].is_number()) continue;
         if (a.contains("boundary") || j.contains("unit")) continue; // the int64 format: the default world
-        if (a.value("edge", "Wrap") == "Barrier")
+        if (a.contains("edge") && a["edge"] == "Barrier")
             NOVA_CORE_WARN("Scene: axis {} had barrier edges; the world is always circular now", i);
         w.steps[static_cast<int>(i)] = WorldSize::toSteps(a["size"].get<f64>());
     }
@@ -583,6 +588,30 @@ std::vector<entt::entity> entitiesInOrder(Scene& scene) {
     return out;
 }
 
+// Everything the readers need the file to be, checked before anything is changed: a malformed file
+// leaves the scene as it was. Fields of the wrong type inside components are not errors (they keep
+// their defaults). Returns what is wrong, or nothing.
+std::string malformed(const Json& root) {
+    if (root.contains("version") && !root["version"].is_number_integer()) return "the version is not an integer";
+    if (!root.contains("entities")) return {};
+    if (!root["entities"].is_array()) return "'entities' is not an array";
+    size_t i = 0;
+    for (const Json& je : root["entities"]) {
+        const std::string where = "entity " + std::to_string(i++) + ": ";
+        if (!je.is_object()) return where + "not an object";
+        if (je.contains("prefabId") && !je["prefabId"].is_number_integer()) return where + "'prefabId' is not an integer";
+        if (je.contains("components") && !je["components"].is_object()) return where + "'components' is not an object";
+        if (!je.contains("scripts") || !je["scripts"].is_array()) continue;
+        for (const Json& js : je["scripts"])
+            if (!js.is_object() || (js.contains("type") && !js["type"].is_string())) return where + "a script is not an object with a type";
+    }
+    return {};
+}
+
+bool hasFormat(const Json& root, const char* format) {
+    return root.is_object() && root.contains("format") && root["format"] == format;
+}
+
 } // namespace
 
 SerializeOptions SerializeOptions::fromRenderer(Renderer& renderer) {
@@ -603,7 +632,7 @@ std::string serializeScene(Scene& scene, const SerializeOptions& options) {
     Json entities = Json::array();
     for (entt::entity e : entitiesInOrder(scene)) entities.push_back(writeEntity({e, &scene}, options, warned));
     root["entities"] = std::move(entities);
-    return root.dump(2);
+    return dumpJson(root, 2);
 }
 
 bool deserializeScene(Scene& scene, std::string_view text, const SerializeOptions& options, std::string* error) {
@@ -613,11 +642,12 @@ bool deserializeScene(Scene& scene, std::string_view text, const SerializeOption
     };
     Json root = Json::parse(text, nullptr, /*allow_exceptions=*/false);
     if (root.is_discarded()) return fail("invalid JSON");
-    if (!root.is_object() || root.value("format", "") != kFormat) return fail("not a nova.scene file");
+    if (!hasFormat(root, kFormat)) return fail("not a nova.scene file");
+    if (const std::string wrong = malformed(root); !wrong.empty()) return fail("malformed scene: " + wrong);
     if (root.value("version", 0) > kVersion) return fail("scene file is from a newer engine version");
     ReadingVersion reading(root.value("version", 1));
 
-    scene.clear();
+    scene.clear(); // the file is good: from here on nothing fails
     if (root.contains("name") && root["name"].is_string()) scene.setName(root["name"].get<std::string>());
     scene.setPhysicsSettings(root.contains("physics") ? readPhysics(root["physics"]) : PhysicsSettings{});
     // The world first: positions land in it.
@@ -635,19 +665,13 @@ bool deserializeScene(Scene& scene, std::string_view text, const SerializeOption
 }
 
 bool saveScene(Scene& scene, const std::filesystem::path& path, const SerializeOptions& options, std::string* error) {
-    std::ofstream file(path, std::ios::binary);
-    if (!file) {
-        if (error) *error = "cannot write " + path.string();
-        return false;
-    }
-    file << serializeScene(scene, options) << '\n';
-    return static_cast<bool>(file);
+    return writeFileWhole(path, serializeScene(scene, options) + '\n', error);
 }
 
 bool loadScene(Scene& scene, const std::filesystem::path& path, const SerializeOptions& options, std::string* error) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
-        if (error) *error = "cannot open " + path.string();
+        if (error) *error = "cannot open " + pathToUtf8(path);
         return false;
     }
     std::stringstream ss;
@@ -658,7 +682,7 @@ bool loadScene(Scene& scene, const std::filesystem::path& path, const SerializeO
 }
 
 std::string sceneNameFromPath(const std::filesystem::path& path) {
-    std::string name = path.filename().string();
+    std::string name = pathToUtf8(path.filename());
     for (const char* suffix : {".json", ".scene"})
         if (name.size() > std::strlen(suffix) && name.ends_with(suffix)) name.resize(name.size() - std::strlen(suffix));
     return name;
@@ -723,15 +747,19 @@ std::string serializePrefab(const std::vector<Entity>& selection, const Serializ
         list.push_back(std::move(je));
     }
     root["entities"] = std::move(list);
-    return root.dump(2);
+    return dumpJson(root, 2);
 }
 
 std::vector<Entity> instantiatePrefab(Scene& scene, std::string_view json, const GlobalPosition& position,
                                       const SerializeOptions& options, std::string* error) {
     std::vector<Entity> out;
     Json root = Json::parse(json, nullptr, /*allow_exceptions=*/false);
-    if (root.is_discarded() || !root.is_object() || root.value("format", "") != kPrefabFormat) {
+    if (root.is_discarded() || !hasFormat(root, kPrefabFormat)) {
         if (error) *error = "not a nova.prefab file";
+        return out;
+    }
+    if (const std::string wrong = malformed(root); !wrong.empty()) {
+        if (error) *error = "malformed prefab: " + wrong;
         return out;
     }
     std::set<std::string> warned;
@@ -764,7 +792,7 @@ std::vector<Entity> instantiatePrefab(Scene& scene, std::string_view json, const
 
 std::string serializeEntity(Entity entity, const SerializeOptions& options) {
     std::set<std::string> warned;
-    return writeEntity(entity, options, warned).dump();
+    return dumpJson(writeEntity(entity, options, warned), -1);
 }
 
 Entity restoreEntity(Scene& scene, std::string_view json, const SerializeOptions& options) {

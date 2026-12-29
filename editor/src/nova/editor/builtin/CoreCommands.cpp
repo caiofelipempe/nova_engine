@@ -1,6 +1,7 @@
 #include "nova/editor/builtin/CoreCommands.h"
 
 #include "nova/core/Application.h"
+#include "nova/core/Paths.h"
 #include "nova/core/Log.h"
 #include "nova/editor/EditorContext.h"
 #include "nova/renderer/Renderer.h"
@@ -29,10 +30,10 @@ bool hasSelection(EditorContext& ctx) { return ctx.selected().valid(); }
 bool editing(EditorContext& ctx) { return !ctx.isPlaying(); }
 
 std::string defaultScenePath(EditorContext& ctx) {
-    if (!ctx.scenePath().empty()) return ctx.scenePath().string();
+    if (!ctx.scenePath().empty()) return pathToUtf8(ctx.scenePath());
     const std::string file = ctx.scene().name() + ".scene.json";
     const auto& root = ctx.assets().root();
-    return root.empty() ? "scenes/" + file : (root / "scenes" / file).string();
+    return root.empty() ? "scenes/" + file : pathToUtf8(root / "scenes" / pathFromUtf8(file));
 }
 } // namespace
 
@@ -77,7 +78,7 @@ void CoreCommandsPlugin::onRegister(Registry& r) {
             return;
         }
         std::string error;
-        if (ctx.saveScene(ctx.scenePath(), &error)) NOVA_CORE_INFO("Saved {}", ctx.scenePath().string());
+        if (ctx.saveScene(ctx.scenePath(), &error)) NOVA_CORE_INFO("Saved {}", pathToUtf8(ctx.scenePath()));
         else NOVA_CORE_ERROR("Save failed: {}", error);
     }, "Ctrl+S", 2);
     save.separatorBefore = true;
@@ -189,7 +190,7 @@ void CoreCommandsPlugin::onRegister(Registry& r) {
         ImGui::TextColored(color, "%s", s == PlayState::Edit ? "EDIT" : s == PlayState::Play ? "PLAYING" : "PAUSED");
         ImGui::Separator();
         ImGui::TextDisabled("%s", ctx.scenePath().empty() ? (ctx.scene().name() + " (unsaved)").c_str()
-                                                          : ctx.scenePath().string().c_str());
+                                                          : pathToUtf8(ctx.scenePath()).c_str());
         ImGui::Separator();
         ImGui::TextDisabled("%.0f FPS  %.2f ms", ctx.app().fps(), ctx.app().deltaTime() * 1000.0f);
     });
@@ -217,8 +218,8 @@ void CoreCommandsPlugin::drawPrompt(EditorContext& ctx) {
         bool ok = false;
         std::string error;
         switch (m_prompt) {
-            case Prompt::Open: ok = ctx.openScene(m_path, &error); break;
-            case Prompt::SaveAs: ok = ctx.saveScene(m_path, &error); break;
+            case Prompt::Open: ok = ctx.openScene(pathFromUtf8(m_path), &error); break;
+            case Prompt::SaveAs: ok = ctx.saveScene(pathFromUtf8(m_path), &error); break;
             case Prompt::None: break;
         }
         if (ok) {

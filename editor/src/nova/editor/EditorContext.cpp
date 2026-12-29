@@ -300,13 +300,13 @@ void EditorContext::newScene() {
 
 bool EditorContext::openScene(const std::filesystem::path& path, std::string* error) {
     stop();
+    if (!loadScene(*m_scene, path, m_assets.serializeOptions(), error)) return false; // the open scene stays, with its path
     clearSelection();
-    const bool ok = loadScene(*m_scene, path, m_assets.serializeOptions(), error);
-    if (ok) m_scenePath = path;
+    m_scenePath = path;
     m_undo.clear();
     m_trackValid = false;
     sceneReloaded.emit();
-    return ok;
+    return true;
 }
 
 bool EditorContext::saveScene(const std::filesystem::path& path, std::string* error) {

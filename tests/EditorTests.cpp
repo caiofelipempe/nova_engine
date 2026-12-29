@@ -302,6 +302,11 @@ void sceneFiles() {
     CHECK(loaded.valid() && loaded.uuid() == savedId);
     if (loaded.valid()) CHECK(loaded.transform().position == glm::vec3(1, 2, 3));
     CHECK(!f.ctx.openScene(path.parent_path() / "missing.scene.json", &error) && !error.empty());
+    // A malformed file: the open scene stays, so a save writes it (not an empty one) to its own file.
+    const auto bad = path.parent_path() / "bad.scene.json";
+    std::ofstream(bad) << R"({"format": "nova.scene", "version": 2, "entities": [{"scripts": [{"type": 5}]}]})";
+    CHECK(!f.ctx.openScene(bad, &error) && f.ctx.scenePath() == path && f.scene.findEntity("Saved").valid());
+    CHECK(f.ctx.saveScene(f.ctx.scenePath(), &error) && f.ctx.openScene(path, &error) && f.scene.findEntity("Saved").valid());
     std::filesystem::remove_all(path.parent_path(), ec);
 }
 

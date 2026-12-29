@@ -1,5 +1,6 @@
 #include "nova/editor/detail/EditorLayer.h"
 
+#include "nova/core/Paths.h"
 #include "nova/core/Log.h"
 #include "nova/renderer/Renderer.h"
 #include "nova/editor/builtin/CoreAssets.h"
@@ -81,7 +82,7 @@ void EditorLayer::onAttach() {
     // Assets first: plugins and onSetup may add importers or look assets up.
     m_context.assets().setRenderer(&Application::get().renderer());
     m_context.assets().setRoot(m_desc.assetsDir);
-    NOVA_CORE_INFO("Assets: {} ({} assets)", m_context.assets().root().string(), m_context.assets().assets().size());
+    NOVA_CORE_INFO("Assets: {} ({} assets)", pathToUtf8(m_context.assets().root()), m_context.assets().assets().size());
 
     // Order matters only for menu order (File, Edit, Entity, Play, View, ...).
     if (m_desc.builtinCommands) {
