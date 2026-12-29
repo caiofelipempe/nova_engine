@@ -1,0 +1,35 @@
+# Text is stored with LF; each checkout uses the platform's line endings.
+* text=auto
+
+*.cpp text diff=cpp
+*.h   text diff=cpp
+
+# Scripts that only run with their own line endings.
+*.sh  text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Shaders (GitHub's language statistics and highlighting).
+*.glsl  text linguist-language=GLSL
+*.vert  text linguist-language=GLSL
+*.frag  text linguist-language=GLSL
+*.comp  text linguist-language=GLSL
+*.rgen  text linguist-language=GLSL
+*.rmiss text linguist-language=GLSL
+*.rchit text linguist-language=GLSL
+*.rahit text linguist-language=GLSL
+
+# Assets
+*.gltf text
+*.meta text
+*.bin  binary
+*.glb  binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.tga  binary
+*.bmp  binary
+*.wav  binary
+*.mp3  binary
+*.flac binary
+*.spv  binary

@@ -104,6 +104,17 @@ As dependências (manifest [vcpkg.json](vcpkg.json)) são instaladas automaticam
 
 Em Debug, as validation layers do Vulkan ficam ligadas e as mensagens vão para o console e para `nova.log`.
 
+### Integração contínua e formatação
+
+O [CI](.github/workflows/ci.yml) roda no GitHub Actions a cada pull request e a cada push na `main`: compila e testa no Windows os presets `debug`, `release`, `nowrap-debug` e `inttrig-release`. O `Sandbox --check` precisa de GPU e continua sendo uma conferência local.
+
+O estilo está no [.clang-format](.clang-format), feito para o clang-format 19. O CI confere só as linhas que o pull request muda. Para formatá-las antes de enviar:
+
+```powershell
+pip install clang-format==19.1.5  # uma vez; instala também o git clang-format
+git clang-format main             # formata só o que mudou em relação à main
+```
+
 ## Arquitetura
 
 ```

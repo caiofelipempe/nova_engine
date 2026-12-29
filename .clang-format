@@ -1,0 +1,39 @@
+# Describes the style the code already has (chosen by measuring which options change the fewest lines).
+# CI checks only the lines a pull request changes: git clang-format main
+# Written for clang-format 19 (the one in Visual Studio 2022).
+Language: Cpp
+BasedOnStyle: Google
+Standard: c++20
+
+IndentWidth: 4
+AccessModifierOffset: -4
+ConstructorInitializerIndentWidth: 4
+ContinuationIndentWidth: 4
+IndentPPDirectives: BeforeHash
+
+# No limit: line breaks are chosen by hand and kept.
+ColumnLimit: 0
+PackConstructorInitializers: BinPack
+ReflowComments: false
+
+DerivePointerAlignment: false
+PointerAlignment: Left
+
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortCaseLabelsOnASingleLine: true
+BreakTemplateDeclarations: Leave
+
+# Comments and #define values aligned in columns stay as written.
+SpacesBeforeTrailingComments: 1
+AlignTrailingComments:
+  Kind: Leave
+AlignConsecutiveMacros: Consecutive
+
+MaxEmptyLinesToKeep: 2
+EmptyLineBeforeAccessModifier: Leave
+
+# The order of the includes is meaningful in places (GLM and Jolt configuration, windows.h).
+SortIncludes: Never
+IncludeBlocks: Preserve

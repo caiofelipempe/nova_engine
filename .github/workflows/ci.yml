@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run of the previous one; runs on main always finish.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.preset }}
+    runs-on: windows-2022 # the presets use the Visual Studio 2022 generator
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { preset: debug,           configure: windows-vs2022 }
+          - { preset: release,         configure: windows-vs2022 }
+          - { preset: nowrap-debug,    configure: windows-vs2022-nowrap }
+          - { preset: inttrig-release, configure: windows-vs2022-inttrig }
+    env:
+      VULKAN_VERSION: 1.4.335.0
+      VULKAN_SHA256: 15096bafc1488177b094fe5f5c8070e8cb5331d665f6905ebbaa44a75cfa316c
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      # glslc and shaderc. The debug component has the debug shaderc library, which Debug builds link.
+      - name: Install the Vulkan SDK
+        run: |
+          $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
+          $sdk = "$env:RUNNER_TEMP\VulkanSDK"
+          $url = "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          curl.exe -sSfL --retry 5 --retry-all-errors -o $installer $url
+          if ($LASTEXITCODE) { throw "Could not download the Vulkan SDK" }
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $env:VULKAN_SHA256) { throw "Unexpected Vulkan SDK checksum" }
+          $setup = Start-Process $installer -Wait -PassThru -ArgumentList "--root", $sdk, "--accept-licenses", "--default-answer", "--confirm-command", "install", "com.lunarg.vulkan.debug", "copy_only=1"
+          if ($setup.ExitCode) { throw "The Vulkan SDK installer failed ($($setup.ExitCode))" }
+          foreach ($file in "Bin\glslc.exe", "Lib\shaderc_combined.lib", "Lib\shaderc_combinedd.lib") {
+              if (-not (Test-Path "$sdk\$file")) { throw "The Vulkan SDK has no $file" }
+          }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+
+      - name: Set up vcpkg
+        id: vcpkg
+        run: |
+          # The manifest's baseline must exist in the runner's vcpkg clone.
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          git -C $env:VCPKG_INSTALLATION_ROOT fetch origin $baseline
+          if ($LASTEXITCODE) { throw "Could not fetch the vcpkg baseline" }
+          $cache = "$env:RUNNER_TEMP\vcpkg-cache"
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+          "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
+          # A new compiler rebuilds the packages, so it is part of the cache key.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $msvc = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
+          "cache=$cache" >> $env:GITHUB_OUTPUT
+          "key=vcpkg-msvc$msvc-" >> $env:GITHUB_OUTPUT
+
+      - name: Restore the vcpkg packages
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.vcpkg.outputs.cache }}
+          key: ${{ steps.vcpkg.outputs.key }}${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-ports/**') }}
+          restore-keys: ${{ steps.vcpkg.outputs.key }}
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.configure }}
+
+      # Saved here, so that a build or test failure does not lose the packages.
+      - name: Save the vcpkg packages
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.vcpkg.outputs.cache }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      # No GPU here: the tests are headless. Sandbox --check needs one and stays a local check.
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+
+  format:
+    name: clang-format (changed lines)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: pipx install clang-format==19.1.5
+      - name: Check the lines the pull request changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base=$(git merge-base "$BASE" HEAD)
+          status=0
+          git clang-format --diff --extensions cpp,h "$base" > format.diff || status=$?
+          if grep -q '^diff ' format.diff; then
+            cat format.diff
+            echo "::error::Some changed lines are not formatted. Run: git clang-format main"
+            exit 1
+          fi
+          cat format.diff
+          # Newer versions exit with 1 when there is a diff; any other failure is an error.
+          exit $status
