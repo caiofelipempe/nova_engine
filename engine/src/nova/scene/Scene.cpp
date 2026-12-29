@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <random>
+#include <utility>
 
 namespace nova {
 
@@ -64,6 +65,18 @@ Entity Scene::findEntityByUuid(u64 uuid) {
     return {};
 }
 
+Script* Scene::scriptAt(entt::entity e, size_t i) {
+    if (!m_registry.valid(e)) return nullptr;
+    auto* sc = m_registry.try_get<ScriptComponent>(e);
+    return sc && i < sc->scripts.size() ? sc->scripts[i].get() : nullptr;
+}
+
+// Runs onDestroy, once per script even if it destroys its own entity or clears the scene.
+void Scene::destroyScripts(entt::entity e) {
+    for (size_t i = 0; Script* s = scriptAt(e, i); ++i)
+        if (std::exchange(s->m_created, false)) s->onDestroy();
+}
+
 void Scene::destroyEntity(Entity entity) {
     if (!entity.valid()) return;
     // Its descendants go with it, the deepest first.
@@ -72,9 +85,7 @@ void Scene::destroyEntity(Entity entity) {
     doomed.push_back(entity);
     for (Entity e : doomed) {
         if (!e.valid()) continue;
-        if (auto* sc = e.tryGet<ScriptComponent>())
-            for (auto& s : sc->scripts)
-                if (s->m_created) s->onDestroy();
+        destroyScripts(e.handle());
         if (e.valid()) m_registry.destroy(e.handle());
     }
 }
@@ -86,9 +97,9 @@ Entity Scene::findEntity(const std::string& name) {
 }
 
 void Scene::clear() {
-    for (auto [e, sc] : m_registry.view<ScriptComponent>().each())
-        for (auto& s : sc.scripts)
-            if (s->m_created) s->onDestroy();
+    std::vector<entt::entity> scripted; // a snapshot: scripts may create/destroy entities
+    for (auto e : m_registry.view<ScriptComponent>()) scripted.push_back(e);
+    for (entt::entity e : scripted) destroyScripts(e);
     m_registry.clear();
     resetChunks(); // their entities are gone: loaded again around the focus
 }
@@ -109,20 +120,15 @@ void Scene::update(Duration frame) {
     // Native scripts. Iterate over a snapshot: scripts may create/destroy entities.
     std::vector<entt::entity> scripted;
     for (auto e : m_registry.view<ScriptComponent>()) scripted.push_back(e);
-    for (entt::entity e : scripted) {
-        if (!m_registry.valid(e)) continue;
-        auto* sc = m_registry.try_get<ScriptComponent>(e);
-        if (!sc) continue;
-        for (size_t i = 0; i < sc->scripts.size(); ++i) {
-            Script& s = *sc->scripts[i];
-            if (!s.m_created) {
-                s.m_created = true;
-                s.onCreate();
+    for (entt::entity e : scripted)
+        for (size_t i = 0; Script* s = scriptAt(e, i); ++i) {
+            if (!s->m_created) {
+                s->m_created = true;
+                s->onCreate();
+                if (scriptAt(e, i) != s) continue; // it destroyed its entity
             }
-            s.onUpdate(frame);
-            if (!m_registry.valid(e)) break;
+            s->onUpdate(frame);
         }
-    }
 
     // Built-in systems.
     for (auto [e, t, r] : m_registry.view<TransformComponent, RotatorComponent>().each()) {

@@ -2,6 +2,7 @@
 
 #include "nova/assets/GltfLoader.h"
 #include "nova/core/Log.h"
+#include "nova/core/Paths.h"
 #include "nova/renderer/Renderer.h"
 
 #include <nlohmann/json.hpp>
@@ -69,7 +70,7 @@ void AssetDatabase::registerBuiltinImporters() {
             u32 w = 0, h = 0;
             std::vector<u8> pixels = decodeImageFile(file, w, h);
             if (pixels.empty()) return false;
-            out.textures.push_back(db.renderer()->createTexture2D(w, h, pixels.data(), file.filename().string().c_str()));
+            out.textures.push_back(db.renderer()->createTexture2D(w, h, pixels.data(), pathToUtf8(file.filename()).c_str()));
             return true;
         },
     });
@@ -166,7 +167,7 @@ void AssetDatabase::removeModule(ModuleId module) {
 }
 
 const AssetImporter* AssetDatabase::importerFor(const fs::path& file) const {
-    const std::string name = lower(file.filename().string());
+    const std::string name = lower(pathToUtf8(file.filename()));
     const AssetImporter* best = nullptr;
     size_t bestLength = 0;
     for (const AssetImporter& imp : m_importers) // later importers win ties (>=)
@@ -182,6 +183,7 @@ const AssetImporter* AssetDatabase::importerFor(const fs::path& file) const {
 void AssetDatabase::setRoot(const fs::path& root) {
     std::error_code ec;
     fs::create_directories(root, ec);
+    m_records.clear(); // of the previous root
     m_root = fs::weakly_canonical(fs::absolute(root), ec);
     refresh();
 }
@@ -202,22 +204,23 @@ AssetGuid AssetDatabase::readOrCreateMeta(const fs::path& file, const AssetImpor
         AssetGuid g = 0;
         if (j.is_object() && j.contains("guid") && j["guid"].is_string() && fromHex(j["guid"].get<std::string>(), g) && g)
             return g;
-        NOVA_CORE_WARN("Assets: invalid meta file '{}', regenerating", meta.string());
+        NOVA_CORE_WARN("Assets: invalid meta file '{}', regenerating", pathToUtf8(meta));
     }
     const AssetGuid g = newGuid();
     nlohmann::ordered_json j;
     j["guid"] = toHex(g);
     j["type"] = importer.type;
-    std::ofstream out(meta, std::ios::binary);
-    out << j.dump(2) << '\n';
+    std::string error;
+    if (!writeFileWhole(meta, j.dump(2) + '\n', &error)) NOVA_CORE_WARN("Assets: {} (its GUID will change next time)", error);
     return g;
 }
 
 void AssetDatabase::refresh() {
+    std::unordered_map<AssetGuid, fs::path> known; // where each asset was until now
+    for (const AssetRecord& r : m_records) known.emplace(r.guid, r.path);
     m_records.clear();
     if (m_root.empty() || !fs::is_directory(m_root)) return;
 
-    std::unordered_set<AssetGuid> seen;
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(m_root, fs::directory_options::skip_permission_denied, ec);
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -228,24 +231,38 @@ void AssetDatabase::refresh() {
         const AssetImporter* importer = importerFor(file);
         if (!importer) continue;
 
-        AssetGuid guid = readOrCreateMeta(file, *importer);
-        if (!seen.insert(guid).second) { // a copied file kept its .meta: give the copy a new identity
-            fs::path meta = file;
-            meta += ".meta";
-            fs::remove(meta, ec);
-            guid = readOrCreateMeta(file, *importer);
-            seen.insert(guid);
-            NOVA_CORE_WARN("Assets: duplicate GUID for '{}', assigned a new one", file.string());
-        }
         AssetRecord r;
-        r.guid = guid;
-        r.path = fs::path(file.lexically_relative(m_root).generic_string());
+        r.guid = readOrCreateMeta(file, *importer);
+        r.path = fs::path(file.lexically_relative(m_root).generic_u8string());
         r.type = importer->type;
         r.importer = importer;
         m_records.push_back(std::move(r));
     }
-    std::sort(m_records.begin(), m_records.end(),
-              [](const AssetRecord& a, const AssetRecord& b) { return a.path.generic_string() < b.path.generic_string(); });
+    std::sort(m_records.begin(), m_records.end(), [](const AssetRecord& a, const AssetRecord& b) { return a.path.u8string() < b.path.u8string(); });
+
+    // Copied files that kept their .meta: one of them is the original, and the copies get a new
+    // identity. The original is the one that was there before; between files seen for the first time,
+    // the one with the shortest name ("wood.png", not "wood - Copy.png"), then the shortest path.
+    auto isOriginalOver = [&](const AssetRecord& a, const AssetRecord& b) {
+        if (auto it = known.find(a.guid); it != known.end() && (it->second == a.path) != (it->second == b.path)) return it->second == a.path;
+        const size_t nameA = a.path.filename().u8string().size(), nameB = b.path.filename().u8string().size();
+        return nameA != nameB ? nameA < nameB : a.path.u8string().size() < b.path.u8string().size();
+    };
+    std::unordered_map<AssetGuid, AssetRecord*> originals;
+    for (AssetRecord& r : m_records)
+        if (auto [it, first] = originals.emplace(r.guid, &r); !first && isOriginalOver(r, *it->second)) it->second = &r;
+    for (AssetRecord& r : m_records) {
+        if (originals.at(r.guid) == &r) continue;
+        const fs::path file = absolutePath(r);
+        fs::path meta = file;
+        meta += ".meta";
+        fs::remove(meta, ec);
+        const AssetGuid shared = r.guid;
+        r.guid = readOrCreateMeta(file, *r.importer);
+        originals.emplace(r.guid, &r);
+        NOVA_CORE_WARN("Assets: '{}' is a copy of '{}' with the same GUID, assigned a new one", genericPathToUtf8(r.path),
+                       genericPathToUtf8(originals.at(shared)->path));
+    }
     m_failed.clear();
 }
 
@@ -258,16 +275,16 @@ const AssetRecord* AssetDatabase::find(AssetGuid guid) const {
 AssetRecord* AssetDatabase::findMutable(AssetGuid guid) { return const_cast<AssetRecord*>(find(guid)); }
 
 fs::path AssetDatabase::relative(const fs::path& path) const {
-    if (!path.is_absolute()) return fs::path(path.lexically_normal().generic_string());
+    if (!path.is_absolute()) return fs::path(path.lexically_normal().generic_u8string());
     std::error_code ec;
     const fs::path canonical = fs::weakly_canonical(path, ec);
-    return fs::path(canonical.lexically_relative(m_root).generic_string());
+    return fs::path(canonical.lexically_relative(m_root).generic_u8string());
 }
 
 const AssetRecord* AssetDatabase::findByPath(const fs::path& path) const {
-    const std::string rel = relative(path).generic_string();
+    const fs::path rel = relative(path);
     for (const AssetRecord& r : m_records)
-        if (r.path.generic_string() == rel) return &r;
+        if (r.path == rel) return &r;
     return nullptr;
 }
 
@@ -277,9 +294,9 @@ std::optional<AssetGuid> AssetDatabase::import(const fs::path& file, const fs::p
         return std::nullopt;
     };
     std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) return fail("file not found: " + file.string());
+    if (!fs::is_regular_file(file, ec)) return fail("file not found: " + pathToUtf8(file));
     const AssetImporter* importer = importerFor(file);
-    if (!importer) return fail("no importer for '" + file.filename().string() + "'");
+    if (!importer) return fail("no importer for '" + pathToUtf8(file.filename()) + "'");
     if (m_root.empty()) return fail("the asset database has no root folder");
 
     const fs::path source = fs::weakly_canonical(fs::absolute(file), ec);
@@ -289,20 +306,20 @@ std::optional<AssetGuid> AssetDatabase::import(const fs::path& file, const fs::p
         fs::create_directories(dir, ec);
         destination = dir / source.filename();
         if (!fs::copy_file(source, destination, fs::copy_options::overwrite_existing, ec))
-            return fail("cannot copy to " + destination.string() + ": " + ec.message());
+            return fail("cannot copy to " + pathToUtf8(destination) + ": " + ec.message());
         if (importer->dependencies)
             for (const fs::path& dep : importer->dependencies(source)) {
                 fs::path rel = dep.lexically_normal().lexically_relative(source.parent_path());
                 if (rel.empty() || *rel.begin() == "..") rel = dep.filename();
                 fs::create_directories((dir / rel).parent_path(), ec);
                 if (!fs::copy_file(dep, dir / rel, fs::copy_options::overwrite_existing, ec))
-                    NOVA_CORE_WARN("Assets: could not copy dependency '{}': {}", dep.string(), ec.message());
+                    NOVA_CORE_WARN("Assets: could not copy dependency '{}': {}", pathToUtf8(dep), ec.message());
             }
     }
     refresh();
     const AssetRecord* r = findByPath(destination);
     if (!r) return fail("import failed");
-    NOVA_CORE_INFO("Assets: imported '{}' as {}", r->path.generic_string(), r->type);
+    NOVA_CORE_INFO("Assets: imported '{}' as {}", genericPathToUtf8(r->path), r->type);
     return r->guid;
 }
 
@@ -315,7 +332,7 @@ const AssetData* AssetDatabase::load(AssetGuid guid) {
 
     AssetData data;
     if (!r->importer->load(*this, absolutePath(*r), data)) {
-        NOVA_CORE_ERROR("Assets: failed to load '{}'{}", r->path.generic_string(), m_renderer ? "" : " (no renderer)");
+        NOVA_CORE_ERROR("Assets: failed to load '{}'{}", genericPathToUtf8(r->path), m_renderer ? "" : " (no renderer)");
         m_failed.insert(guid);
         return nullptr;
     }
@@ -352,7 +369,7 @@ std::vector<Entity> AssetDatabase::instantiate(AssetGuid guid, Scene& scene, con
             src->resolved = src->clip;
         }
     if (!entities.empty() && r->type == "Model") {
-        entities[0].get<NameComponent>().name = r->path.stem().string(); // the root
+        entities[0].get<NameComponent>().name = pathToUtf8(r->path.stem()); // the root
         if (auto* anim = entities[0].tryGet<AnimatorComponent>()) { // its clip, by reference: saved scenes find it again
             anim->clip = makeRef(guid, 0);
             anim->resolved = anim->clip;
@@ -466,7 +483,7 @@ std::string AssetDatabase::textureLabel(rhi::TextureHandle texture) const {
     auto it = m_textureOwners.find(texture.key());
     if (it == m_textureOwners.end()) return {};
     const AssetRecord* r = find(it->second.first);
-    std::string label = r ? r->path.generic_string() : makeRef(it->second.first);
+    std::string label = r ? genericPathToUtf8(r->path) : makeRef(it->second.first);
     if (r && r->type != "Texture") label += " #" + std::to_string(it->second.second);
     return label;
 }
@@ -488,7 +505,7 @@ std::string AssetDatabase::shaderLabel(ShaderHandle shader) const {
     auto it = m_shaderOwners.find(shader.id);
     if (it == m_shaderOwners.end()) return {};
     const AssetRecord* r = find(it->second.first);
-    return r ? r->path.generic_string() : makeRef(it->second.first);
+    return r ? genericPathToUtf8(r->path) : makeRef(it->second.first);
 }
 
 SerializeOptions AssetDatabase::serializeOptions() {
@@ -516,15 +533,11 @@ std::optional<AssetGuid> AssetDatabase::createPrefab(const std::vector<Entity>& 
     if (entities.empty()) return fail("nothing to save");
     if (m_root.empty()) return fail("the asset database has no root folder");
     fs::path path = file.is_absolute() ? file : m_root / file;
-    if (!lower(path.filename().string()).ends_with(".prefab.json")) path += ".prefab.json";
+    if (!lower(pathToUtf8(path.filename())).ends_with(".prefab.json")) path += ".prefab.json";
 
     std::error_code ec;
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
-    {
-        std::ofstream out(path, std::ios::binary);
-        if (!out) return fail("cannot write " + path.string());
-        out << serializePrefab(entities, serializeOptions()) << '\n';
-    }
+    if (std::string reason; !writeFileWhole(path, serializePrefab(entities, serializeOptions()) + '\n', &reason)) return fail(reason);
     refresh();
     const AssetRecord* r = findByPath(path);
     if (!r) return fail("the prefab is outside the asset folder");

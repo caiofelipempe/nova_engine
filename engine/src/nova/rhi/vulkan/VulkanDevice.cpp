@@ -724,7 +724,8 @@ bool VulkanDevice::beginFrame() {
     NOVA_ASSERT(!m_inFrame, "beginFrame called twice");
     Extent2D fb = m_window.framebufferSize();
     if (fb.isZero()) return false;
-    if (m_swapchainDirty || !m_swapchain || fb != m_requestedExtent) {
+    // No images: the last attempt found a surface of size zero (the window still being restored).
+    if (m_swapchainDirty || !m_swapchain || m_swapchainTextures.empty() || fb != m_requestedExtent) {
         recreateSwapchain();
         if (!m_swapchain || m_swapchainTextures.empty()) return false;
     }

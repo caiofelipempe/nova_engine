@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <vector>
 
@@ -101,6 +102,94 @@ void reflection() {
     // Script reflection.
     const reflect::TypeInfo* patrol = reflect::types().find<Patrol>();
     CHECK(patrol && patrol->isScript && patrol->createScript() != nullptr);
+}
+
+// Changes a field to another value, whatever its kind.
+void bump(const reflect::FieldInfo& f, void* p) {
+    using K = reflect::FieldKind;
+    switch (f.kind) {
+        case K::Bool: *static_cast<bool*>(p) ^= true; break;
+        case K::Int:
+        case K::UInt: *static_cast<u32*>(p) ^= 1; break;
+        case K::UInt64: *static_cast<u64*>(p) ^= 1; break;
+        case K::Float: *static_cast<f32*>(p) += 1.0f; break;
+        case K::Vec2: static_cast<glm::vec2*>(p)->y += 1.0f; break;
+        case K::Vec3: static_cast<glm::vec3*>(p)->z += 1.0f; break;
+        case K::Vec4: static_cast<glm::vec4*>(p)->w += 1.0f; break;
+        case K::String: *static_cast<std::string*>(p) += "x"; break;
+        case K::Enum: f.setEnum(p, f.getEnum(p) + 1); break;
+        case K::Mesh: static_cast<MeshHandle*>(p)->id ^= 1; break;
+        case K::Texture: static_cast<rhi::TextureHandle*>(p)->generation += 1; break;
+        case K::Shader: static_cast<ShaderHandle*>(p)->id ^= 1; break;
+        case K::Position: *static_cast<GlobalPosition*>(p) = *static_cast<GlobalPosition*>(p) + glm::vec3(0, 0, 1); break;
+        case K::Quat: static_cast<glm::quat*>(p)->w -= 0.5f; break;
+        case K::Entity: static_cast<EntityRef*>(p)->uuid ^= 1; break;
+        case K::Fixed:
+        case K::Angle:
+        case K::AngleSpeed: reflect::setFixedRaw(f, p, reflect::fixedRaw(f, p) ^ 1); break;
+        case K::FixedVec3: reflect::setFixedRaw(f, p, reflect::fixedRaw(f, p, 2) ^ 1, 2); break;
+        case K::FixedQuat: static_cast<Quat*>(p)->w = Unit(0.5); break;
+        case K::Struct: break; // its fields are bumped one by one
+    }
+}
+
+// Every saved field of every reflected type changes the fingerprint (and only those do).
+void fingerprints() {
+    Scene scene;
+    Entity e = scene.createEntity("All");
+    for (const reflect::TypeInfo* t : reflect::types().components())
+        if (!t->has(e)) t->add(e);
+    auto& patrol = e.addScript<Patrol>();
+    int bumped = 0;
+    std::function<void(const reflect::TypeInfo&, void*)> visit = [&](const reflect::TypeInfo& type, void* object) {
+        for (const auto& f : type.fields) {
+            if (f.kind == reflect::FieldKind::Struct) {
+                if (!f.attrs.transient && f.nestedType()) visit(*f.nestedType(), f.in(object));
+                continue;
+            }
+            const u64 print = entityFingerprint(e);
+            const std::string json = serializeEntity(e);
+            CHECK(print == entityFingerprint(e));
+            bump(f, f.in(object));
+            const bool saved = serializeEntity(e) != json;
+            const bool noticed = entityFingerprint(e) != print;
+            if (saved != noticed || saved == f.attrs.transient) std::printf("    %s.%s\n", type.name.c_str(), f.name.c_str());
+            CHECK(saved == noticed && saved != f.attrs.transient);
+            ++bumped;
+        }
+    };
+    for (const reflect::TypeInfo* t : reflect::types().components())
+        if (t->name != "Joint" && t->name != "RigidBody" && t->name != "CharacterController" && t->name != "AudioSource")
+            visit(*t, t->get(e));
+    visit(*reflect::types().find<Patrol>(), &patrol);
+    CHECK(bumped > 40);
+    const u64 print = entityFingerprint(e);
+    e.remove<CameraComponent>();
+    CHECK(entityFingerprint(e) != print);
+    const u64 fewer = entityFingerprint(e);
+    e.addScript<Patrol>();
+    CHECK(entityFingerprint(e) != fewer);
+    CHECK(entityFingerprint(Entity{}) == 0);
+}
+
+// Without nova.log (here a folder is in its place) logging goes on, and says so.
+void logWithoutFile() {
+    namespace fs = std::filesystem;
+    const fs::path before = fs::current_path(), dir = fs::temp_directory_path() / "nova_log_blocked";
+    fs::create_directories(dir / "nova.log");
+    Log::shutdown();
+    fs::current_path(dir);
+    Log::init();
+    const auto entries = Log::recent();
+    CHECK(entries.size() == 1 && entries[0].level == spdlog::level::warn && entries[0].text.find("nova.log") != std::string::npos);
+    NOVA_CORE_WARN("still logging");
+    CHECK(Log::recent().size() == 2);
+    Log::shutdown();
+    fs::current_path(before);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    Log::init();
+    Log::core().set_level(spdlog::level::warn);
 }
 
 // ---------------------------------------------------------- serialization --
@@ -214,6 +303,58 @@ void forwardCompatibility() {
     CHECK(!deserializeScene(s, "{ not json", {}, &error) && error == "invalid JSON");
     CHECK(!deserializeScene(s, R"({"format": "other"})", {}, &error));
     CHECK(!deserializeScene(s, R"({"format": "nova.scene", "version": 99})", {}, &error));
+
+    // Malformed files are errors, not exceptions, and leave the scene as it was.
+    Scene kept("Kept");
+    kept.createEntity("Here");
+    for (const char* bad : {R"({"format": 5})", R"({"format": "nova.scene", "version": "2", "entities": []})",
+                            R"({"format": "nova.scene", "version": 2, "entities": {}})",
+                            R"({"format": "nova.scene", "version": 2, "entities": [5]})",
+                            R"({"format": "nova.scene", "version": 2, "entities": [{"components": "x"}]})",
+                            R"({"format": "nova.scene", "version": 2, "entities": [{"components": {}}, {"scripts": [{"type": 5}]}]})",
+                            R"({"format": "nova.scene", "version": 2, "entities": [{"scripts": [5]}]})"}) {
+        error.clear();
+        CHECK(!deserializeScene(kept, bad, {}, &error) && !error.empty());
+        CHECK(kept.name() == "Kept" && kept.findEntity("Here").valid());
+    }
+    CHECK(deserializeScene(kept, R"({"format": "nova.scene", "version": 2, "world": {"axes": [{"size": 30, "edge": 5}]}})"));
+    for (const char* bad : {R"({"format": "nova.prefab", "version": "2", "entities": []})",
+                            R"({"format": "nova.prefab", "version": 2, "entities": [{}, {"components": 5}]})",
+                            R"({"format": "nova.prefab", "version": 2, "entities": [{"prefabId": "x"}]})"}) {
+        Scene into;
+        error.clear();
+        CHECK(instantiatePrefab(into, bad, {}, {}, &error).empty() && !error.empty());
+        CHECK(into.registry().view<IdComponent>().empty());
+    }
+}
+
+void safeSaving() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "nova_scene_saving";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    // A file name with accents (and outside the system code page) is the scene's name, in UTF-8.
+    const fs::path path = dir / fs::path(u8"cen\u00e1rio \u65e5.scene.json");
+    Scene a;
+    a.createEntity("One");
+    CHECK(saveScene(a, path));
+    CHECK(loadScene(a, path) && a.name() == pathToUtf8(fs::path(u8"cen\u00e1rio \u65e5")));
+    CHECK(saveScene(a, path) && loadScene(a, path) && a.findEntity("One").valid());
+    // Text that is not UTF-8 does not stop the save.
+    a.createEntity("caf\xe9");
+    CHECK(saveScene(a, path) && loadScene(a, path) && a.findEntity("One").valid());
+    CHECK(a.findEntity("caf\xef\xbf\xbd").valid());
+    CHECK(!serializeEntity(a.findEntity("One")).empty());
+    // A save that fails leaves the previous file, and nothing beside it.
+    const fs::path blocked = dir / "blocked.scene.json";
+    fs::create_directories(blocked / "inside"); // a folder there: the file cannot take its place
+    std::string error;
+    CHECK(!saveScene(a, blocked, {}, &error) && !error.empty());
+    CHECK(fs::is_directory(blocked / "inside") && !fs::exists(dir / "blocked.scene.json.tmp"));
+    CHECK(!saveScene(a, dir / "missing" / "x.scene.json", {}, &error));
+    CHECK(std::distance(fs::directory_iterator(dir), fs::directory_iterator()) == 2);
+    fs::remove_all(dir, ec);
 }
 
 void files() {
@@ -649,11 +790,14 @@ int main() {
     Log::core().set_level(spdlog::level::warn);
     reflectTestTypes();
     const std::vector<std::pair<const char*, std::function<void()>>> tests = {
+        {"log: goes on without its file", logWithoutFile},
         {"reflection", reflection},
+        {"fingerprints notice every saved field", fingerprints},
         {"round trip (all field kinds, scripts, transient)", roundTrip},
         {"meshes by name", meshNames},
         {"forward compatibility and errors", forwardCompatibility},
         {"files", files},
+        {"saving: names in UTF-8, the previous file kept on failure", safeSaving},
         {"duplication", duplication},
         {"floats are short and exact", floatsShortAndExact},
         {"fixed-point fields: reflection, short decimals, exact round trips", fixedPointFields},

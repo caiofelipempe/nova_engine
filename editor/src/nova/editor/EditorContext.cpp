@@ -228,21 +228,39 @@ void EditorContext::updateEditTracking(bool interacting) {
         return;
     }
     if (interacting) return; // wait: a drag or a held widget becomes a single step
-    Snapshot current = snapshot(m_selection);
-    const bool sameEntities =
-        current.size() == m_trackBaseline.size() &&
-        std::equal(current.begin(), current.end(), m_trackBaseline.begin(),
-                   [](const auto& a, const auto& b) { return a.first == b.first; });
+    // This runs every frame: entities are compared by fingerprint, and only written as JSON when
+    // the baseline is taken or theirs changed.
+    std::vector<Entity> entities;
+    std::vector<u64> prints;
+    entities.reserve(m_selection.size());
+    prints.reserve(m_selection.size());
+    for (Entity e : m_selection)
+        if (e.valid()) {
+            entities.push_back(e);
+            prints.push_back(entityFingerprint(e));
+        }
+    const bool sameEntities = std::equal(entities.begin(), entities.end(), m_trackBaseline.begin(), m_trackBaseline.end(),
+                                         [](Entity e, const auto& b) { return e.uuid() == b.first; });
     if (!m_trackValid || !sameEntities) {
-        m_trackBaseline = std::move(current);
+        m_trackBaseline = snapshot(entities);
+        m_trackPrints = std::move(prints);
         m_trackValid = true;
         return;
     }
-    if (current == m_trackBaseline) return;
-    Snapshot before = std::move(m_trackBaseline);
-    m_trackBaseline = current;
-    m_undo.push({nameFor(*m_scene, "Edit", current), [this, before] { restore(before); },
-                 [this, after = std::move(current)] { restore(after); }});
+    Snapshot before, after;
+    for (size_t i = 0; i < entities.size(); ++i) {
+        if (prints[i] == m_trackPrints[i]) continue;
+        std::string json = serializeEntity(entities[i]);
+        if (json == m_trackBaseline[i].second) continue; // e.g. −0 for 0: nothing a file would tell apart
+        before.emplace_back(m_trackBaseline[i].first, std::exchange(m_trackBaseline[i].second, json));
+        after.emplace_back(m_trackBaseline[i].first, std::move(json));
+    }
+    m_trackPrints = std::move(prints);
+    if (after.empty()) return;
+    std::string name = nameFor(*m_scene, "Edit", after);
+    m_undo.push({std::move(name), [this, before = std::move(before)] { restore(before); },
+                 [this, after = std::move(after)] { restore(after); }});
+    m_trackValid = true; // push() drops the baseline, but this one already has the change
 }
 
 // ---------------------------------------------------------------- play mode --
@@ -300,13 +318,13 @@ void EditorContext::newScene() {
 
 bool EditorContext::openScene(const std::filesystem::path& path, std::string* error) {
     stop();
+    if (!loadScene(*m_scene, path, m_assets.serializeOptions(), error)) return false; // the open scene stays, with its path
     clearSelection();
-    const bool ok = loadScene(*m_scene, path, m_assets.serializeOptions(), error);
-    if (ok) m_scenePath = path;
+    m_scenePath = path;
     m_undo.clear();
     m_trackValid = false;
     sceneReloaded.emit();
-    return ok;
+    return true;
 }
 
 bool EditorContext::saveScene(const std::filesystem::path& path, std::string* error) {

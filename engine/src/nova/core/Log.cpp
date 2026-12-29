@@ -21,13 +21,21 @@ void Log::init() {
     auto console = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
     console->set_pattern("%^[%T] [%n] %v%$");
 
-    auto file = std::make_shared<spdlog::sinks::basic_file_sink_mt>("nova.log", true);
-    file->set_pattern("[%T.%e] [%l] [%n] %v");
+    // Without the file (read-only folder, open elsewhere) the program still runs and logs.
+    std::shared_ptr<spdlog::sinks::basic_file_sink_mt> file;
+    std::string fileError;
+    try {
+        file = std::make_shared<spdlog::sinks::basic_file_sink_mt>("nova.log", true);
+        file->set_pattern("[%T.%e] [%l] [%n] %v");
+    } catch (const spdlog::spdlog_ex& e) {
+        fileError = e.what();
+    }
 
     g_ring = std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(1024);
     g_ring->set_pattern("[%T] [%n] %v");
 
-    std::vector<spdlog::sink_ptr> sinks{console, file, g_ring};
+    std::vector<spdlog::sink_ptr> sinks{console, g_ring};
+    if (file) sinks.push_back(file);
     s_core = std::make_shared<spdlog::logger>("NOVA", sinks.begin(), sinks.end());
     s_client = std::make_shared<spdlog::logger>("APP", sinks.begin(), sinks.end());
 
@@ -36,6 +44,7 @@ void Log::init() {
         l->flush_on(spdlog::level::warn);
     }
     spdlog::flush_every(std::chrono::seconds(1));
+    if (!file) s_core->warn("Log: no log file: {}", fileError);
 }
 
 void Log::shutdown() {

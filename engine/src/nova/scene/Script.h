@@ -33,9 +33,14 @@ struct Collision {
 ///
 /// Scripts run inside Scene::update(): onCreate() before the first onUpdate(), then onUpdate()
 /// every frame. An entity may have several scripts, run in the order they were added.
+///
+/// Any callback may create entities, add scripts or destroy entities, its own included. Destroying
+/// its own entity deletes the script: return right after, without touching its members.
 /// @code
 /// struct Spinner : nova::Script {
-///     void onUpdate(float dt) override { transform().rotateLocal(dt, {0, 1, 0}); }
+///     void onUpdate(float dt) override {
+///         transform().rotateLocal(nova::Angle::fromRadians(dt), nova::UnitVec(0, 1, 0));
+///     }
 ///     void onCollision(const nova::Collision& c) override { NOVA_INFO("hit {}", c.other.name()); }
 /// };
 /// entity.addScript<Spinner>();
@@ -53,6 +58,7 @@ public:
     /// @brief Called when the entity is destroyed or the scene is cleared (only if onCreate ran).
     virtual void onDestroy() {}
     /// @brief Called when this entity's rigid body starts touching another one (not sensors).
+    ///        `other` is invalid if a script that heard of this touch first destroyed it.
     virtual void onCollision(const Collision& /*collision*/) {}
     /// @brief Called when this entity's rigid body stops touching `other` (also when either one is
     ///        destroyed or stops simulating; `other` is then possibly invalid).

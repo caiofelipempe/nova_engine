@@ -478,10 +478,18 @@ physics::JointMotor motorOf(const JointComponent& j) {
 u64 motorKey(const JointComponent& j) {
     const physics::JointMotor m = motorOf(j);
     u64 h = 1469598103934665603ull;
-    for (const unsigned char* b = reinterpret_cast<const unsigned char*>(&m); b < reinterpret_cast<const unsigned char*>(&m) + sizeof(m); ++b) {
-        h ^= *b;
-        h *= 1099511628211ull;
-    }
+    // Field by field: the padding between them is not set, and a key that changes on its own
+    // would set the motor again, which wakes the bodies.
+    auto add = [&h](const auto& v) {
+        const auto* b = reinterpret_cast<const unsigned char*>(&v);
+        for (size_t i = 0; i < sizeof(v); ++i) {
+            h ^= b[i];
+            h *= 1099511628211ull;
+        }
+    };
+    add(m.mode);
+    add(m.target);
+    add(m.maxForce);
     return h | 1;
 }
 } // namespace
@@ -594,9 +602,10 @@ void Scene::stepPhysics(Duration dt) {
         }
     for (int done = 1; done <= count; ++done) {
         const f32 f = static_cast<f32>(done) / static_cast<f32>(count);
+        const Unit fraction = fromRaw<Unit>((static_cast<i64>(done) << fractionBits<Unit>) / count); // integer slerp (Trig.h)
         for (const Glide& g : glides)
             if (done == count) m_physics->moveKinematic(g.body, g.to, g.turnTo, fixedTimeStep);
-            else m_physics->moveKinematic(g.body, lerp(g.from, g.to, f), glm::slerp(g.turnFrom, g.turnTo, f), fixedTimeStep);
+            else m_physics->moveKinematic(g.body, lerp(g.from, g.to, f), fl(slerp(Quat(g.turnFrom), Quat(g.turnTo), fraction)), fixedTimeStep);
         if (done == count) recordStepPoses(); // drawn between this pose and the next one
         m_physics->step(fixedTimeStep);
         m_physicsAccumulator -= fixedTimeStep;
@@ -681,21 +690,16 @@ void Scene::dispatchWrapHits() {
     if (m_wrapHits.empty()) return;
     const auto hits = std::move(m_wrapHits); // scripts may move things again
     m_wrapHits.clear();
-    for (const auto& [e, hit] : hits) {
-        if (!m_registry.valid(e)) continue;
-        if (auto* sc = m_registry.try_get<ScriptComponent>(e))
-            for (size_t i = 0; i < sc->scripts.size(); ++i)
-                if (sc->scripts[i]->m_created) sc->scripts[i]->onWorldWrap(hit);
-    }
+    for (const auto& [e, hit] : hits)
+        for (size_t i = 0; Script* s = scriptAt(e, i); ++i)
+            if (s->m_created) s->onWorldWrap(hit);
 }
 
 // Contact events to scripts, on both entities, each seen from its own side.
 void Scene::dispatchContacts() {
-    auto scriptsOf = [&](Entity e) -> ScriptComponent* { return e.valid() ? e.tryGet<ScriptComponent>() : nullptr; };
     auto each = [&](Entity self, auto&& fn) {
-        if (auto* sc = scriptsOf(self))
-            for (auto& s : sc->scripts)
-                if (s->m_created) fn(*s);
+        for (size_t i = 0; Script* s = scriptAt(self.handle(), i); ++i)
+            if (s->m_created) fn(*s);
     };
     for (const physics::JointBreakEvent& b : m_physics->drainJointBreaks()) {
         Entity self{fromUserData(b.userData), this};

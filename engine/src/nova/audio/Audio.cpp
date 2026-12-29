@@ -5,6 +5,7 @@
 #include <miniaudio.h>
 
 #include "nova/audio/Audio.h"
+#include "nova/core/Paths.h"
 #include "nova/core/Log.h"
 
 #include <algorithm>
@@ -36,10 +37,10 @@ std::shared_ptr<const AudioClip> decodeAudioFile(const std::filesystem::path& pa
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0); // keep the file's channels and rate
     ma_decoder decoder;
     if (ma_decoder_init_file_w(path.c_str(), &config, &decoder) != MA_SUCCESS) {
-        NOVA_CORE_WARN("Audio: could not decode '{}'", path.string());
+        NOVA_CORE_WARN("Audio: could not decode '{}'", pathToUtf8(path));
         return nullptr;
     }
-    return decodeWith(decoder, path.stem().string());
+    return decodeWith(decoder, pathToUtf8(path.stem()));
 }
 
 std::shared_ptr<const AudioClip> decodeAudioMemory(const void* data, size_t size, const std::string& name) {

@@ -2,6 +2,7 @@
 
 #include <functional>
 
+#include "nova/core/Paths.h"
 #include "nova/core/Log.h"
 #include "nova/renderer/Renderer.h"
 
@@ -184,10 +185,10 @@ rhi::TextureHandle loadImage(Renderer& renderer, const std::filesystem::path& gl
         pixels = decodeImageFile(resolveUri(gltf, image.uri), w, h);
     }
     if (pixels.empty()) {
-        NOVA_CORE_WARN("glTF: image {} of '{}' could not be loaded", index, gltf.string());
+        NOVA_CORE_WARN("glTF: image {} of '{}' could not be loaded", index, pathToUtf8(gltf));
         return {};
     }
-    const std::string name = image.name ? image.name : gltf.stem().string() + "/image" + std::to_string(index);
+    const std::string name = image.name ? image.name : pathToUtf8(gltf.stem()) + "/image" + std::to_string(index);
     return renderer.createTexture2D(w, h, pixels.data(), name.c_str(), srgb);
 }
 
@@ -198,7 +199,13 @@ struct CgltfFile {
 
 bool parse(const std::filesystem::path& path, CgltfFile& file, bool loadBuffers) {
     cgltf_options options{};
-    const std::string p = path.string();
+    std::string p; // in the system code page, as cgltf opens it
+    try {
+        p = path.string();
+    } catch (const std::system_error&) {
+        NOVA_CORE_ERROR("glTF: '{}' has characters outside the system code page", pathToUtf8(path));
+        return false;
+    }
     if (cgltf_parse_file(&options, p.c_str(), &file.data) != cgltf_result_success) {
         NOVA_CORE_ERROR("glTF: failed to parse '{}'", p);
         return false;
@@ -238,10 +245,10 @@ std::optional<ModelData> loadModel(Renderer* renderer, const std::filesystem::pa
     CgltfFile file;
     if (!parse(path, file, true)) return std::nullopt;
     const cgltf_data* data = file.data;
-    const std::string prefix = meshPrefix.empty() ? path.stem().string() + "/" : meshPrefix;
+    const std::string prefix = meshPrefix.empty() ? pathToUtf8(path.stem()) + "/" : meshPrefix;
 
     ModelData model;
-    model.name = path.stem().string();
+    model.name = pathToUtf8(path.stem());
     // One texture per image, in the color space its materials need (both: a linear copy too).
     const std::vector<u8> uses = imageUses(data);
     ModelTextures textures;
@@ -387,7 +394,7 @@ std::optional<ModelData> loadModel(Renderer* renderer, const std::filesystem::pa
         model.animations.push_back(std::move(clip));
     }
 
-    NOVA_CORE_INFO("glTF: loaded '{}' ({} meshes, {} textures, {} nodes, {} animations, {} skins)", path.string(),
+    NOVA_CORE_INFO("glTF: loaded '{}' ({} meshes, {} textures, {} nodes, {} animations, {} skins)", pathToUtf8(path),
                    model.meshes.size(), model.textures.size(), model.nodes.size(), model.animations.size(), model.skins.size());
     return model;
 }

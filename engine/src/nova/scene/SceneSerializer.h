@@ -65,6 +65,12 @@ bool loadScene(Scene& scene, const std::filesystem::path& path, const SerializeO
 /// @brief One entity (reflected components and scripts) as a JSON object string.
 std::string serializeEntity(Entity entity, const SerializeOptions& options = {});
 
+/// @brief A hash of everything serializeEntity() writes, many times cheaper than writing it.
+///
+/// If the JSON changed, the hash changed. Meant for noticing edits every frame: only compare
+/// hashes of the same session (they depend on the registered types).
+u64 entityFingerprint(Entity entity);
+
 /// @brief Applies an entity produced by serializeEntity().
 ///
 /// If an entity with the same UUID exists, its reflected components and scripts are replaced

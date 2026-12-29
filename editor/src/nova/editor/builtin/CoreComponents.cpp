@@ -1,5 +1,6 @@
 #include "nova/editor/builtin/CoreComponents.h"
 
+#include "nova/core/Paths.h"
 #include "nova/assets/AssetDatabase.h"
 #include "nova/core/Application.h"
 #include "nova/editor/EditorContext.h"
@@ -114,7 +115,7 @@ void CoreComponentsPlugin::onRegister(Registry& r) {
                     if (r.type != "Model" || r.guid == own) continue;
                     any = true;
                     ImGui::PushID(static_cast<int>(r.guid & 0x7FFFFFFF));
-                    if (ImGui::BeginMenu(r.path.generic_string().c_str())) { // loads it now
+                    if (ImGui::BeginMenu(genericPathToUtf8(r.path).c_str())) { // loads it now
                         listClips(r.guid);
                         ImGui::EndMenu();
                     }
@@ -141,7 +142,7 @@ void CoreComponentsPlugin::onRegister(Registry& r) {
         u32 index = 0;
         if (AssetDatabase::parseRef(clip, guid, index)) {
             const AssetRecord* r = assets.find(guid);
-            label = r ? r->path.generic_string() : clip;
+            label = r ? genericPathToUtf8(r->path) : clip;
         } else if (!clip.empty()) {
             label = clip;
         } else if (src && src->data) {
@@ -156,7 +157,7 @@ void CoreComponentsPlugin::onRegister(Registry& r) {
             for (const AssetRecord& r : assets.assets()) {
                 if (r.type != "Sound") continue;
                 const std::string ref = AssetDatabase::makeRef(r.guid, 0);
-                if (ImGui::Selectable(r.path.generic_string().c_str(), ref == clip) && ref != clip) {
+                if (ImGui::Selectable(genericPathToUtf8(r.path).c_str(), ref == clip) && ref != clip) {
                     clip = ref;
                     changed = true;
                 }

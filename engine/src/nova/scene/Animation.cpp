@@ -35,7 +35,8 @@ glm::vec4 AnimationChannel::sample(f32 time) const {
     switch (interpolation) {
         case AnimationInterpolation::Step: return value(prev);
         case AnimationInterpolation::Linear:
-            if (rotation) return asVec4(glm::slerp(asQuat(value(prev)), asQuat(value(next)), t));
+            if (rotation) // nova::slerp, integer trigonometry: the same bits everywhere (glm's calls std::acos)
+                return asVec4(slerp(Quat(asQuat(value(prev))), Quat(asQuat(value(next))), toFixed<Unit>(t)).toGlm());
             return glm::mix(value(prev), value(next), t);
         case AnimationInterpolation::CubicSpline: {
             // Hermite: p0, its out-tangent, p1, its in-tangent (tangents scaled by the key span).
@@ -456,10 +457,8 @@ void Scene::playAnimation(Entity entity, std::shared_ptr<const AnimationClip> cl
 void Scene::dispatchAnimationEvents() {
     for (size_t i = 0; i < m_animationHits.size(); ++i) {
         const auto [entity, hit] = m_animationHits[i]; // a copy: scripts may play other clips
-        if (!entity.valid()) continue;
-        if (auto* sc = m_registry.try_get<ScriptComponent>(entity.handle()))
-            for (size_t k = 0; k < sc->scripts.size(); ++k)
-                if (sc->scripts[k]->m_created) sc->scripts[k]->onAnimationEvent(hit);
+        for (size_t k = 0; Script* s = scriptAt(entity.handle(), k); ++k)
+            if (s->m_created) s->onAnimationEvent(hit);
     }
 }
 

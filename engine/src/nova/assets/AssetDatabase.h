@@ -3,6 +3,7 @@
 /// @file
 /// @brief Project assets: stable GUIDs, registrable importers, cached loading and scene references.
 
+#include "nova/core/Paths.h"
 #include "nova/core/Module.h"
 #include "nova/scene/SceneSerializer.h"
 
@@ -73,7 +74,7 @@ struct AssetRecord {
     const AssetImporter* importer = nullptr; ///< Importer handling it.
 
     /// @brief File name without directories.
-    std::string fileName() const { return path.filename().string(); }
+    std::string fileName() const { return pathToUtf8(path.filename()); }
 };
 
 /// @brief The project's asset folder.

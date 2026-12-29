@@ -618,7 +618,11 @@ void crossPlatformDeterminism() {
     for (int i = 0; i < 180; ++i) s.update(Duration::perSecond(60));
     const u64 h = s.stateHash();
     std::printf("  reference hash: 0x%016llx\n", static_cast<unsigned long long>(h));
+#if NOVA_TRIG_STD
+    (void)kReferenceHash; // recorded with the integer trigonometry
+#else
     CHECK(h == kReferenceHash);
+#endif
 }
 
 // The systems around the bodies, with their own reference: a spinning, scaled parent (Rotator)
@@ -700,7 +704,11 @@ void systemsDeterminism() {
     const u64 h = systemsReferenceRun();
     std::printf("  systems reference hash: 0x%016llx\n", static_cast<unsigned long long>(h));
     CHECK(systemsReferenceRun() == h); // the same run, the same bits
+#if NOVA_TRIG_STD
+    (void)kSystemsReferenceHash; // recorded with the integer trigonometry
+#else
     CHECK(h == kSystemsReferenceHash);
+#endif
 }
 
 // ------------------------------------------------------------- more shapes --

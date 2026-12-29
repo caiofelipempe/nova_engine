@@ -170,6 +170,7 @@ public:
     /// When nothing is being interacted with, compares the selected entities with their state
     /// after the previous call and records the difference as "Edit <name>". While `interacting`
     /// (a widget is held, a gizmo dragged...) the comparison waits, so a whole drag is one step.
+    /// The step holds only the entities that changed.
     void updateEditTracking(bool interacting);
     /// @}
 
@@ -256,6 +257,7 @@ private:
     std::vector<Entity> m_selection;
     UndoStack m_undo;
     Snapshot m_trackBaseline;
+    std::vector<u64> m_trackPrints; // entityFingerprint of each entity of the baseline
     bool m_trackValid = false;
     PlayState m_playState = PlayState::Edit;
     std::string m_snapshot; // scene JSON captured by play()

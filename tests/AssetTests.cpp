@@ -129,6 +129,28 @@ void scanAndMeta() {
     const AssetRecord* copy = db.findByPath("art/wood2.png");
     CHECK(copy && copy->guid != texGuid && db.find(texGuid) && db.find(texGuid)->fileName() == "wood.png");
 
+    // Whatever comes first in the folder: "wood - Copy.png" is before "wood.png".
+    auto copyWithMeta = [&](const char* from, const char* to) {
+        fs::copy_file(root / from, root / to);
+        fs::copy_file(root / (std::string(from) + ".meta"), root / (std::string(to) + ".meta"));
+    };
+    copyWithMeta("art/wood.png", "art/wood - Copy.png");
+    AssetDatabase cold; // never saw the original alone
+    cold.setRoot(root);
+    CHECK(cold.find(texGuid) && cold.find(texGuid)->fileName() == "wood.png" && cold.findByPath("art/wood - Copy.png")->guid != texGuid);
+    copyWithMeta("art/wood.png", "art/a.png"); // a shorter name: only who was there before tells
+    db.refresh();
+    CHECK(db.find(texGuid) && db.find(texGuid)->fileName() == "wood.png" && db.findByPath("art/a.png")->guid != texGuid);
+    CHECK(db.findByPath("art/a.png")->guid != db.findByPath("art/wood - Copy.png")->guid);
+    for (const char* f : {"art/a.png", "art/wood - Copy.png"}) fs::remove(root / f);
+
+    // Names outside the system code page.
+    writeFile(root / fs::path(u8"art/\u65e5\u00e1.png"), "x");
+    db.refresh();
+    const AssetRecord* accents = db.findByPath(fs::path(u8"art/\u65e5\u00e1.png"));
+    CHECK(accents && accents->fileName() == pathToUtf8(fs::path(u8"\u65e5\u00e1.png")));
+    fs::remove(root / fs::path(u8"art/\u65e5\u00e1.png"));
+
     // Deleted files disappear; a broken .meta is regenerated.
     fs::remove(root / "art/wood2.png");
     writeFile(root / "models/ship.glb.meta", "garbage");
