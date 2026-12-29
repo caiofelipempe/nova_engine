@@ -463,6 +463,17 @@ void automaticTracking() {
     f.ctx.updateEditTracking(false);
     CHECK(f.ctx.undoStack().position() == 0 && f.ctx.undoStack().canRedo());
 
+    // Edits in consecutive frames are a step each: none is taken for the starting state.
+    e.transform().position = {1, 0, 0};
+    f.ctx.updateEditTracking(false);
+    e.transform().position = {2, 0, 0};
+    f.ctx.updateEditTracking(false);
+    CHECK(f.ctx.undoStack().position() == 2);
+    f.ctx.undo();
+    CHECK(e.transform().position == glm::vec3(1, 0, 0));
+    f.ctx.undo();
+    CHECK(e.transform().position == glm::vec3(0, 0, 0) && f.ctx.undoStack().position() == 0);
+
     // Changing the selection re-baselines (no step for the other entity's existing state).
     Entity other = f.scene.createEntity("Other");
     other.transform().scale = glm::vec3(3);
@@ -477,6 +488,33 @@ void automaticTracking() {
     f.ctx.stop();
     f.ctx.updateEditTracking(false);
     CHECK(f.ctx.undoStack().position() == 0);
+}
+
+void trackingManyEntities() {
+    // Of a large selection only what changed is recorded, components added or removed included.
+    Fixture f;
+    std::vector<Entity> all;
+    for (int i = 0; i < 50; ++i) all.push_back(f.scene.createEntity("E" + std::to_string(i)));
+    f.ctx.setSelection(all);
+    f.ctx.updateEditTracking(false);
+    all[7].transform().position = {0, 1, 0};
+    f.ctx.updateEditTracking(false);
+    CHECK(f.ctx.undoStack().position() == 1 && f.ctx.undoStack().undoName() == "Edit E7");
+    all[8].add<PointLightComponent>();
+    all[9].transform().scale = glm::vec3(2);
+    f.ctx.updateEditTracking(false);
+    CHECK(f.ctx.undoStack().position() == 2 && f.ctx.undoStack().undoName() == "Edit 2 entities");
+    f.ctx.undo();
+    CHECK(!all[8].has<PointLightComponent>() && all[9].transform().scale == glm::vec3(1));
+    CHECK(all[7].transform().position == glm::vec3(0, 1, 0));
+    f.ctx.redo();
+    CHECK(all[8].has<PointLightComponent>() && all[9].transform().scale == glm::vec3(2));
+    f.ctx.updateEditTracking(false);
+    f.ctx.updateEditTracking(false);
+    CHECK(f.ctx.undoStack().position() == 2 && !f.ctx.undoStack().canRedo());
+    f.ctx.undo();
+    f.ctx.undo();
+    CHECK(all[7].transform().position == glm::vec3(0, 0, 0));
 }
 
 void multiSelection() {
@@ -873,6 +911,7 @@ int main() {
         {"undo stack", undoStack},
         {"undo transactions (edit / create / destroy)", transactions},
         {"automatic undo tracking", automaticTracking},
+        {"automatic undo tracking: large selections", trackingManyEntities},
         {"multi-selection", multiSelection},
         {"hierarchy (parent as an edit, delete and duplicate trees)", hierarchyEditing},
         {"tools", tools},

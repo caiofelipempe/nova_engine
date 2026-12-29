@@ -21,7 +21,8 @@ struct LogEntry {
 /// @brief Engine-wide logging built on spdlog.
 ///
 /// Two loggers share the same sinks: the console (colored), the file `nova.log` (next to the
-/// working directory) and a 1024-entry in-memory ring buffer (see recent()).
+/// working directory) and a 1024-entry in-memory ring buffer (see recent()). If the file cannot be
+/// opened (e.g. a read-only folder), logging goes on without it, after a warning.
 /// - `core()`   — engine messages, tagged `NOVA`; use the `NOVA_CORE_*` macros.
 /// - `client()` — application/game messages, tagged `APP`; use the `NOVA_*` macros.
 ///

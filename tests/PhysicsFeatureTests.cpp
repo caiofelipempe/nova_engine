@@ -2,6 +2,7 @@
 // Headless (no window / GPU). Run: ctest --preset ... or NovaPhysicsFeatureTests.exe
 #include <nova/Nova.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -1018,6 +1019,155 @@ void characterTeleportAndFar() {
     CHECK(!scene.raycast(base + glm::vec3(-10.0f, 5.0f, 0.0f), {0, -1, 0}, 4.0f));
 }
 
+// ------------------------------------------------- scripts changing the scene --
+// Runs `act` from every callback, named, while logging what every Hook heard.
+struct Hook : Script {
+    std::string id;
+    std::vector<std::string>* log;
+    std::function<void(Hook&, const std::string&)> act;
+    Hook(std::string i, std::vector<std::string>* l, std::function<void(Hook&, const std::string&)> a = {})
+        : id(std::move(i)), log(l), act(std::move(a)) {}
+    void heard(const std::string& what) {
+        log->push_back(id + " " + what);
+        if (auto f = act) f(*this, what); // a copy: this script may be gone when it returns
+    }
+    void onCreate() override { heard("create"); }
+    void onUpdate(Duration) override { heard("update"); }
+    void onDestroy() override { heard("destroy"); }
+    void onCollision(const Collision&) override { heard("begin"); }
+    void onCollisionEnd(Entity) override { heard("end"); }
+    void onTriggerEnter(Entity) override { heard("enter"); }
+    void onTriggerExit(Entity) override { heard("exit"); }
+    void onJointBreak(Entity) override { heard("break"); }
+    void onWorldWrap(const WorldWrapHit&) override { heard("wrap"); }
+    void onAnimationEvent(const AnimationEventHit&) override { heard("event"); }
+};
+
+void scriptsDestroyTheirEntity() {
+    for (const std::string when : {"create", "update", "begin", "enter", "exit", "break", "wrap", "event", "destroy"}) {
+        std::vector<std::string> log;
+        auto count = [&](const std::string& s) { return std::count(log.begin(), log.end(), s); };
+        Scene scene("suicide");
+        if (when == "wrap") {
+            scene.setWorldSize(WorldSize::meters(20.0, 0.0, 20.0));
+            PhysicsSettings ps;
+            ps.gravity = {0.0, 0.0, 0.0};
+            scene.setPhysicsSettings(ps);
+        } else {
+            addGround(scene);
+        }
+        if (when == "enter" || when == "exit") {
+            Entity zone = scene.createEntity("Zone");
+            zone.transform().position = {0.0, 3.0, 0.0};
+            zone.add<RigidBodyComponent>(BodyType::Static).isSensor = true;
+        }
+        Entity e = addBall(scene, when == "wrap" ? GlobalPosition(9.0, 0.0, 0.0) : GlobalPosition(0.0, 5.0, 0.0), 0.25f);
+        if (when == "break") {
+            auto& j = e.add<JointComponent>();
+            j.type = JointType::Point;
+            j.breakForce = 0.5f;
+        }
+        // Three scripts, the first of which destroys the entity: the others hear nothing more of it.
+        e.addScript<Hook>("first", &log, [&](Hook& self, const std::string& what) {
+            if (what == when) self.scene().destroyEntity(self.entity());
+        });
+        e.addScript<Hook>("second", &log);
+        e.addScript<Hook>("third", &log);
+        if (when == "event") {
+            auto clip = std::make_shared<AnimationClip>();
+            clip->duration = 1.0f;
+            clip->events = {{0.25f, "step"}};
+            scene.playAnimation(e, clip);
+        }
+        scene.startSimulation();
+        run(scene, 1);
+        if (when == "wrap") scene.setLinearVelocity(e, {6.0f, 0.0f, 0.0f});
+        run(scene, 150);
+        if (when == "destroy") { // destroying it again from onDestroy changes nothing
+            CHECK(e.valid());
+            scene.destroyEntity(e);
+        }
+        const bool ok = !e.valid() && count("first " + when) == 1 && count("first destroy") == 1 &&
+                        count("second destroy") == (when == "create" || when == "update" ? 0 : 1) &&
+                        (when == "destroy" || count("second " + when) == 0);
+        if (!ok) std::printf("    destroying on '%s'\n", when.c_str());
+        CHECK(ok);
+    }
+    // Clearing the scene while its scripts destroy entities and clear it again.
+    std::vector<std::string> log;
+    Scene scene("clear");
+    Entity a = scene.createEntity("A"), b = scene.createEntity("B");
+    auto wreck = [&](Hook& self, const std::string& what) {
+        if (what != "destroy") return;
+        Scene& s = self.scene();
+        s.destroyEntity(self.entity() == a ? b : a);
+        s.clear();
+    };
+    a.addScript<Hook>("a", &log, wreck);
+    b.addScript<Hook>("b", &log, wreck);
+    scene.update(kFrame);
+    log.clear();
+    scene.clear();
+    CHECK(log.size() == 2 && !a.valid() && !b.valid()); // once each
+}
+
+void scriptsChangeTheSceneOnContact() {
+    std::vector<std::string> log;
+    auto count = [&](const std::string& s) { return std::count(log.begin(), log.end(), s); };
+    {
+        // Many scripts added from the first one's callback: the vector moves, the second still hears.
+        Scene scene("grow");
+        addGround(scene);
+        Entity ball = addBall(scene, {0.0, 1.0, 0.0});
+        ball.addScript<Hook>("first", &log, [&](Hook& self, const std::string& what) {
+            if (what != "begin") return;
+            Entity e = self.entity();
+            for (int i = 0; i < 32; ++i) e.addScript<Hook>("new", &log);
+        });
+        ball.addScript<Hook>("second", &log);
+        scene.startSimulation();
+        run(scene, 60);
+        CHECK(count("first begin") == 1 && count("second begin") == 1);
+        CHECK(count("new begin") == 0 && count("new create") == 32); // not created yet at that touch
+    }
+    log.clear();
+    {
+        // Destroying the other one of the pair: neither side trips over it.
+        Scene scene("other");
+        Entity ground = addGround(scene);
+        Entity ball = addBall(scene, {0.0, 1.0, 0.0});
+        auto kill = [&](Entity victim) {
+            return [&scene, victim](Hook&, const std::string& what) {
+                if (what == "begin") scene.destroyEntity(victim);
+            };
+        };
+        ball.addScript<Hook>("ball", &log, kill(ground));
+        ball.addScript<Hook>("ball2", &log);
+        ground.addScript<Hook>("ground", &log, kill(ball));
+        ground.addScript<Hook>("ground2", &log);
+        scene.startSimulation();
+        run(scene, 60);
+        CHECK(ball.valid() != ground.valid()); // whoever heard first destroyed the other
+        CHECK(count("ball begin") + count("ground begin") == 1);
+        CHECK(count("ball2 begin") + count("ground2 begin") == 1);
+    }
+    log.clear();
+    {
+        // "Game over": the simulation stops in the middle of the events.
+        Scene scene("stop");
+        addGround(scene);
+        for (int i = 0; i < 3; ++i) {
+            Entity ball = addBall(scene, {2.0 * i, 1.0, 0.0});
+            ball.addScript<Hook>("ball", &log, [&](Hook&, const std::string& what) {
+                if (what == "begin") scene.stopSimulation();
+            });
+        }
+        scene.startSimulation();
+        run(scene, 60);
+        CHECK(!scene.physics() && count("ball begin") >= 1);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1057,6 +1207,8 @@ int main() {
         {"characters: stairs and steep slopes", characterStairsAndSlopes},
         {"characters: push bodies, seen by queries and sensors", characterPushesAndIsSeen},
         {"characters: teleport, far out, removal", characterTeleportAndFar},
+        {"scripts: destroying their entity from any callback", scriptsDestroyTheirEntity},
+        {"scripts: adding scripts, destroying others, stopping, from a contact", scriptsChangeTheSceneOnContact},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;

@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
@@ -221,6 +222,76 @@ Json writeObject(const reflect::TypeInfo& type, void* object, const SerializeOpt
         j[f.name] = writeField(f, f.in(object), opt);
     }
     return j;
+}
+
+// The same walk as writeObject/writeEntity, hashing the stored bits instead of formatting them
+// (see entityFingerprint). A kind added to writeField needs its case here too.
+struct Fingerprint {
+    u64 value = 1469598103934665603ull;
+    void add(u64 v) {
+        value = (value ^ v) * 0x9E3779B97F4A7C15ull;
+        value ^= value >> 32;
+    }
+    void add(const f32* v, int n) {
+        for (int i = 0; i < n; ++i) add(std::bit_cast<u32>(v[i]));
+    }
+    void add(const std::string& s) {
+        add(s.size());
+        for (size_t i = 0; i < s.size(); i += 8) {
+            u64 word = 0;
+            std::memcpy(&word, s.data() + i, std::min<size_t>(8, s.size() - i));
+            add(word);
+        }
+    }
+};
+
+void hashObject(Fingerprint& h, const reflect::TypeInfo& type, void* object);
+
+void hashField(Fingerprint& h, const reflect::FieldInfo& f, void* p) {
+    using K = reflect::FieldKind;
+    switch (f.kind) {
+        case K::Bool: return h.add(u64{*static_cast<bool*>(p)});
+        case K::Int: return h.add(static_cast<u64>(*static_cast<i32*>(p)));
+        case K::UInt: return h.add(u64{*static_cast<u32*>(p)});
+        case K::UInt64: return h.add(*static_cast<u64*>(p));
+        case K::Float: return h.add(static_cast<f32*>(p), 1);
+        case K::Vec2: return h.add(&static_cast<glm::vec2*>(p)->x, 2);
+        case K::Vec3: return h.add(&static_cast<glm::vec3*>(p)->x, 3);
+        case K::Vec4: return h.add(&static_cast<glm::vec4*>(p)->x, 4);
+        case K::String: return h.add(*static_cast<std::string*>(p));
+        case K::Enum: return h.add(static_cast<u64>(f.getEnum(p)));
+        case K::Mesh: return h.add(u64{static_cast<MeshHandle*>(p)->id});
+        case K::Texture: return h.add(u64{static_cast<rhi::TextureHandle*>(p)->key()});
+        case K::Shader: return h.add(u64{static_cast<ShaderHandle*>(p)->id});
+        case K::Position:
+            for (int i = 0; i < 3; ++i) h.add(static_cast<u64>(static_cast<GlobalPosition*>(p)->raw(i)));
+            return;
+        case K::Quat: {
+            const glm::quat q = *static_cast<glm::quat*>(p);
+            const f32 v[4] = {q.x, q.y, q.z, q.w};
+            return h.add(v, 4);
+        }
+        case K::Entity: return h.add(static_cast<EntityRef*>(p)->uuid);
+        case K::Fixed:
+        case K::AngleSpeed:
+        case K::Angle: return h.add(static_cast<u64>(reflect::fixedRaw(f, p)));
+        case K::FixedVec3:
+            for (int i = 0; i < 3; ++i) h.add(static_cast<u64>(reflect::fixedRaw(f, p, i)));
+            return;
+        case K::FixedQuat: {
+            const Quat& q = *static_cast<Quat*>(p);
+            for (const Unit& c : {q.x, q.y, q.z, q.w}) h.add(static_cast<u64>(c.raw_value()));
+            return;
+        }
+        case K::Struct:
+            if (const reflect::TypeInfo* t = f.nestedType()) hashObject(h, *t, p);
+            return;
+    }
+}
+
+void hashObject(Fingerprint& h, const reflect::TypeInfo& type, void* object) {
+    for (const auto& f : type.fields)
+        if (!f.attrs.transient) hashField(h, f, f.in(object));
 }
 
 Json writeEntity(Entity e, const SerializeOptions& opt, std::set<std::string>& warned) {
@@ -793,6 +864,25 @@ std::vector<Entity> instantiatePrefab(Scene& scene, std::string_view json, const
 std::string serializeEntity(Entity entity, const SerializeOptions& options) {
     std::set<std::string> warned;
     return dumpJson(writeEntity(entity, options, warned), -1);
+}
+
+u64 entityFingerprint(Entity entity) {
+    if (!entity.valid()) return 0;
+    Fingerprint h;
+    const std::vector<const reflect::TypeInfo*> components = reflect::types().components();
+    for (size_t i = 0; i < components.size(); ++i)
+        if (components[i]->has(entity)) {
+            h.add(i);
+            hashObject(h, *components[i], components[i]->get(entity));
+        }
+    if (auto* sc = entity.tryGet<ScriptComponent>())
+        for (auto& s : sc->scripts) {
+            const reflect::TypeInfo* t = reflect::types().find(std::type_index(typeid(*s)));
+            if (!t || !t->isScript) continue; // not saved either
+            h.add(t->name);
+            hashObject(h, *t, s.get());
+        }
+    return h.value;
 }
 
 Entity restoreEntity(Scene& scene, std::string_view json, const SerializeOptions& options) {

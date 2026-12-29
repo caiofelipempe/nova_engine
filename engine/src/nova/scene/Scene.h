@@ -430,6 +430,10 @@ private:
     std::shared_ptr<const physics::ShapeGeometry> meshGeometry(MeshHandle mesh, const glm::vec3& scale, bool triangles);
     physics::QueryFilter filterIgnoring(Entity e, u32 layerMask = physics::kAllLayers) const;
     void dispatchContacts();
+    // Script `i` of an entity, or null past the last one or when the entity is gone. Callbacks may
+    // destroy the entity or add scripts, so loops ask again on every step instead of keeping the vector.
+    Script* scriptAt(entt::entity e, size_t i);
+    void destroyScripts(entt::entity e);
     SceneHit toSceneHit(const physics::QueryHit& hit);
     void noteWrap(entt::entity e, const GlobalPosition& before, const GlobalPosition& after);
     void dispatchWrapHits();

@@ -457,10 +457,8 @@ void Scene::playAnimation(Entity entity, std::shared_ptr<const AnimationClip> cl
 void Scene::dispatchAnimationEvents() {
     for (size_t i = 0; i < m_animationHits.size(); ++i) {
         const auto [entity, hit] = m_animationHits[i]; // a copy: scripts may play other clips
-        if (!entity.valid()) continue;
-        if (auto* sc = m_registry.try_get<ScriptComponent>(entity.handle()))
-            for (size_t k = 0; k < sc->scripts.size(); ++k)
-                if (sc->scripts[k]->m_created) sc->scripts[k]->onAnimationEvent(hit);
+        for (size_t k = 0; Script* s = scriptAt(entity.handle(), k); ++k)
+            if (s->m_created) s->onAnimationEvent(hit);
     }
 }
 

@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <vector>
 
@@ -101,6 +102,94 @@ void reflection() {
     // Script reflection.
     const reflect::TypeInfo* patrol = reflect::types().find<Patrol>();
     CHECK(patrol && patrol->isScript && patrol->createScript() != nullptr);
+}
+
+// Changes a field to another value, whatever its kind.
+void bump(const reflect::FieldInfo& f, void* p) {
+    using K = reflect::FieldKind;
+    switch (f.kind) {
+        case K::Bool: *static_cast<bool*>(p) ^= true; break;
+        case K::Int:
+        case K::UInt: *static_cast<u32*>(p) ^= 1; break;
+        case K::UInt64: *static_cast<u64*>(p) ^= 1; break;
+        case K::Float: *static_cast<f32*>(p) += 1.0f; break;
+        case K::Vec2: static_cast<glm::vec2*>(p)->y += 1.0f; break;
+        case K::Vec3: static_cast<glm::vec3*>(p)->z += 1.0f; break;
+        case K::Vec4: static_cast<glm::vec4*>(p)->w += 1.0f; break;
+        case K::String: *static_cast<std::string*>(p) += "x"; break;
+        case K::Enum: f.setEnum(p, f.getEnum(p) + 1); break;
+        case K::Mesh: static_cast<MeshHandle*>(p)->id ^= 1; break;
+        case K::Texture: static_cast<rhi::TextureHandle*>(p)->generation += 1; break;
+        case K::Shader: static_cast<ShaderHandle*>(p)->id ^= 1; break;
+        case K::Position: *static_cast<GlobalPosition*>(p) = *static_cast<GlobalPosition*>(p) + glm::vec3(0, 0, 1); break;
+        case K::Quat: static_cast<glm::quat*>(p)->w -= 0.5f; break;
+        case K::Entity: static_cast<EntityRef*>(p)->uuid ^= 1; break;
+        case K::Fixed:
+        case K::Angle:
+        case K::AngleSpeed: reflect::setFixedRaw(f, p, reflect::fixedRaw(f, p) ^ 1); break;
+        case K::FixedVec3: reflect::setFixedRaw(f, p, reflect::fixedRaw(f, p, 2) ^ 1, 2); break;
+        case K::FixedQuat: static_cast<Quat*>(p)->w = Unit(0.5); break;
+        case K::Struct: break; // its fields are bumped one by one
+    }
+}
+
+// Every saved field of every reflected type changes the fingerprint (and only those do).
+void fingerprints() {
+    Scene scene;
+    Entity e = scene.createEntity("All");
+    for (const reflect::TypeInfo* t : reflect::types().components())
+        if (!t->has(e)) t->add(e);
+    auto& patrol = e.addScript<Patrol>();
+    int bumped = 0;
+    std::function<void(const reflect::TypeInfo&, void*)> visit = [&](const reflect::TypeInfo& type, void* object) {
+        for (const auto& f : type.fields) {
+            if (f.kind == reflect::FieldKind::Struct) {
+                if (!f.attrs.transient && f.nestedType()) visit(*f.nestedType(), f.in(object));
+                continue;
+            }
+            const u64 print = entityFingerprint(e);
+            const std::string json = serializeEntity(e);
+            CHECK(print == entityFingerprint(e));
+            bump(f, f.in(object));
+            const bool saved = serializeEntity(e) != json;
+            const bool noticed = entityFingerprint(e) != print;
+            if (saved != noticed || saved == f.attrs.transient) std::printf("    %s.%s\n", type.name.c_str(), f.name.c_str());
+            CHECK(saved == noticed && saved != f.attrs.transient);
+            ++bumped;
+        }
+    };
+    for (const reflect::TypeInfo* t : reflect::types().components())
+        if (t->name != "Joint" && t->name != "RigidBody" && t->name != "CharacterController" && t->name != "AudioSource")
+            visit(*t, t->get(e));
+    visit(*reflect::types().find<Patrol>(), &patrol);
+    CHECK(bumped > 40);
+    const u64 print = entityFingerprint(e);
+    e.remove<CameraComponent>();
+    CHECK(entityFingerprint(e) != print);
+    const u64 fewer = entityFingerprint(e);
+    e.addScript<Patrol>();
+    CHECK(entityFingerprint(e) != fewer);
+    CHECK(entityFingerprint(Entity{}) == 0);
+}
+
+// Without nova.log (here a folder is in its place) logging goes on, and says so.
+void logWithoutFile() {
+    namespace fs = std::filesystem;
+    const fs::path before = fs::current_path(), dir = fs::temp_directory_path() / "nova_log_blocked";
+    fs::create_directories(dir / "nova.log");
+    Log::shutdown();
+    fs::current_path(dir);
+    Log::init();
+    const auto entries = Log::recent();
+    CHECK(entries.size() == 1 && entries[0].level == spdlog::level::warn && entries[0].text.find("nova.log") != std::string::npos);
+    NOVA_CORE_WARN("still logging");
+    CHECK(Log::recent().size() == 2);
+    Log::shutdown();
+    fs::current_path(before);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    Log::init();
+    Log::core().set_level(spdlog::level::warn);
 }
 
 // ---------------------------------------------------------- serialization --
@@ -701,7 +790,9 @@ int main() {
     Log::core().set_level(spdlog::level::warn);
     reflectTestTypes();
     const std::vector<std::pair<const char*, std::function<void()>>> tests = {
+        {"log: goes on without its file", logWithoutFile},
         {"reflection", reflection},
+        {"fingerprints notice every saved field", fingerprints},
         {"round trip (all field kinds, scripts, transient)", roundTrip},
         {"meshes by name", meshNames},
         {"forward compatibility and errors", forwardCompatibility},
