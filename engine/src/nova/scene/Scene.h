@@ -373,8 +373,10 @@ public:
     /// @param out Reused draw list (cleared first).
     /// @param aspect Width / height of the render target.
     /// @param cameraOverride Use this camera instead of the primary CameraComponent (e.g. an editor camera).
+    /// @param drawEntities If given, the entity of each of `out.draws`, in the same order (picking).
     /// @return False if there is no camera (nothing should be rendered).
-    bool buildRenderScene(RenderScene& out, f32 aspect, const CameraData* cameraOverride = nullptr);
+    bool buildRenderScene(RenderScene& out, f32 aspect, const CameraData* cameraOverride = nullptr,
+                          std::vector<Entity>* drawEntities = nullptr);
 
     /// @brief The EnTT registry, for custom components and systems.
     entt::registry& registry() { return m_registry; }

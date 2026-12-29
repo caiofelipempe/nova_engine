@@ -26,13 +26,21 @@ namespace nova::editor::builtin {
 
 // ---------------------------------------------------------------- viewport --
 namespace {
+// Picking in the viewport's image: the copies across seams and in further laps as it draws them.
+PickOptions viewportPick(Renderer& renderer, const ViewportState& vp) {
+    PickOptions options;
+    options.view = PickView::of(renderer, vp.camera);
+    return options;
+}
+
 // Asset dropped on the viewport: textures and material shaders go onto the mesh under the mouse; models/prefabs are
 // placed where the mouse ray hits the scene (or the ground plane), resting on upward surfaces.
 void dropAsset(EditorContext& ctx, AssetGuid guid, const ViewportState& vp) {
     const AssetRecord* record = ctx.assets().find(guid);
     if (!record) return;
     Renderer& renderer = ctx.renderer();
-    const auto hit = pick(ctx.scene(), [&](MeshHandle m) { return renderer.meshData(m); }, vp.rayOrigin, vp.rayDirection);
+    const auto hit = pick(ctx.scene(), [&](MeshHandle m) { return renderer.meshData(m); }, vp.rayOrigin, vp.rayDirection,
+                          viewportPick(renderer, vp));
 
     if (record->type == "Texture") {
         const AssetData* data = ctx.assets().load(guid);
@@ -175,7 +183,8 @@ void ViewportPanel::onImGui(EditorContext& ctx) {
                            (!active || active->clickSelects()) && !useSceneCamera;
     if (clickable && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         Renderer& renderer = ctx.renderer();
-        auto hit = pick(ctx.scene(), [&](MeshHandle m) { return renderer.meshData(m); }, vp.rayOrigin, vp.rayDirection);
+        auto hit = pick(ctx.scene(), [&](MeshHandle m) { return renderer.meshData(m); }, vp.rayOrigin, vp.rayDirection,
+                        viewportPick(renderer, vp));
         const ImGuiIO& io = ImGui::GetIO();
         if (hit) {
             if (io.KeyCtrl) ctx.toggleSelection(hit->entity);

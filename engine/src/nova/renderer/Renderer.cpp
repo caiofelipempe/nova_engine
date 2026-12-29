@@ -786,15 +786,17 @@ void Renderer::renderToBackbuffer(CommandList& cmd, const RenderScene& scene) {
 }
 
 // ------------------------------------------------------------- instances --
-#if NOVA_WRAP_RENDER_MODES
 // The seam mode this GPU can draw: without clip distances, split falls back to per triangle and
 // crop to per object.
 WrapShift Renderer::wrapMode() const {
+#if NOVA_WRAP_RENDER_MODES
     const WrapShift m = m_settings.wrapShift;
     if (m_device.caps().clipDistance) return m;
     return m == WrapShift::Split ? WrapShift::Triangle : m == WrapShift::Crop ? WrapShift::Object : m;
-}
+#else
+    return WrapShift::Object;
 #endif
+}
 
 // The draws as instances (WrapInstances.h). Builds with NOVA_WRAP_RENDER_MODES choose how objects
 // across a seam of the circular world are drawn and how many laps around; otherwise each object
@@ -803,13 +805,8 @@ void Renderer::expandDraws(const RenderScene& scene, const glm::mat4& viewProj) 
     WrapOptions options;
     options.size = scene.wrapSize;
     options.maxInstances = kMaxInstances;
-#if NOVA_WRAP_RENDER_MODES
-    options.mode = wrapMode();
-    options.repeat = m_settings.wrapRepeat;
-    options.repeatAxes = m_settings.wrapRepeatAxes;
-    options.crop = m_settings.wrapCrop;
+    drawnWrapOptions(*this, options);
     options.worldCenter = scene.worldCenter;
-#endif
     auto bounds = [this](MeshHandle h) -> const Bounds* {
         return h.id < m_meshes.size() && m_meshes[h.id].alive ? &m_meshes[h.id].bounds : nullptr;
     };

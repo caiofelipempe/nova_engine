@@ -74,6 +74,7 @@ public:
         PickOptions options;
         options.markerRadius = 0.0f;
         options.ignore = [](Entity e) { return e.has<ScoreTarget>(); };
+        options.view = PickView::of(renderer, vp.camera); // surfaces where the image shows them (seams, laps)
         m_hover = vp.hovered ? pick(ctx.scene(), [&](MeshHandle m) { return renderer.meshData(m); }, vp.rayOrigin,
                                     vp.rayDirection, options)
                              : std::nullopt;
