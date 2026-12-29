@@ -41,7 +41,7 @@ struct KeyChord {
 ///
 /// Usually registered through Registry::command:
 /// @code
-/// registry.command("Tools/Bake Navmesh", [](EditorContext& ctx) { bake(ctx.scene()); }, "Ctrl+B");
+/// registry.command("Tools/Bake Navmesh", [](EditorContext& ctx) { bake(ctx.scene()); }, "Ctrl+Shift+B");
 /// @endcode
 struct Command {
     std::string id;       ///< Unique id. Registering the same id again replaces the command.

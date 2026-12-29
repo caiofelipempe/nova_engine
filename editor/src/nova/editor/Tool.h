@@ -43,7 +43,7 @@ struct ViewportState {
 class Tool {
 public:
     /// @param name Toolbar label and unique id.
-    /// @param shortcut Optional KeyChord text (e.g. "W", "Ctrl+B").
+    /// @param shortcut Optional KeyChord text (e.g. "W", "Ctrl+Shift+B").
     explicit Tool(std::string name, std::string shortcut = {}) : m_name(std::move(name)), m_shortcut(std::move(shortcut)) {}
     virtual ~Tool() = default;
 

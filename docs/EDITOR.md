@@ -99,7 +99,7 @@ public:
 r.command("Tools/Spawn Wave", [](nova::editor::EditorContext& ctx) { spawnWave(ctx.scene()); }, "Ctrl+W");
 ```
 
-Para controle total, use a struct `Command`: `id`, `menuPath`, `shortcut`, `execute`, `isEnabled`, `isChecked` (marca de seleção), `order`, `separatorBefore`, `showInPalette`. Registrar um `id` que já existe **substitui** o comando (inclusive os embutidos).
+Para controle total, use a struct `Command`: `id`, `menuPath`, `shortcut`, `execute`, `isEnabled`, `isChecked` (marca de seleção), `order`, `separatorBefore`, `showInPalette`. Registrar um `id` que já existe **substitui** o comando (inclusive os embutidos). Escolha um atalho que não esteja na [tabela dos embutidos](#4-comandos-e-atalhos-embutidos).
 
 Atalhos aceitam `Ctrl`, `Shift`, `Alt` + `A`–`Z`, `0`–`9`, `F1`–`F12`, `Space`, `Enter`, `Escape`, `Delete`, `Tab`, setas etc. Eles não disparam enquanto se digita em um campo de texto nem enquanto a câmera está sendo pilotada.
 
@@ -120,7 +120,7 @@ nova::reflect::type<Health>("Health")
     .component();
 ```
 
-- Tipos de campo: `bool`, `int`, `u32`, `u64`, `float`, `glm::vec2/3/4`, `std::string`, enums (`reflect::enumeration<E>("E").value("A", E::A)...`), `MeshHandle` e structs refletidas (aninhadas).
+- Tipos de campo: `bool`, `int`, `u32`, `u64`, `float`, `glm::vec2/3/4`, `std::string`, enums (`reflect::enumeration<E>("E").value("A", E::A)...`), `MeshHandle`, `TextureHandle`, `ShaderHandle`, `EntityRef` (referência a outra entidade), `GlobalPosition`, `glm::quat` e `Quat`, os tipos em ponto fixo (`Length`, `Mass`, `LengthVec`..., `Angle`, `AngleSpeed`) e structs refletidas (aninhadas).
 - `FieldAttrs`: `min`/`max` (slider), `speed`, `degrees` (guarda radianos, edita graus), `color`, `readOnly`, `hidden` (salva, não mostra), `transient` (estado de runtime: nem salva nem mostra), `tooltip`, `label`.
 - O **nome do campo** é o que vai no arquivo: renomeá-lo quebra cenas salvas. Campos novos/removidos são tolerados (valores padrão / ignorados).
 - Para controlar a ordem no inspetor ou ajustar a entrada gerada: `r.component<Health>().canAdd = ...;`.
@@ -166,7 +166,7 @@ r.component<Health>("Health", [](Health& h) {
 struct NavmeshPlugin : nova::editor::Plugin {
     void onRegister(nova::editor::Registry& r) override {
         r.panel<NavmeshPanel>();
-        r.command("Tools/Bake Navmesh", &bakeNavmesh, "Ctrl+B");
+        r.command("Tools/Bake Navmesh", &bakeNavmesh, "Ctrl+Shift+B");
         r.component<NavAgent>("Nav Agent", drawNavAgent);
     }
 };
@@ -266,8 +266,18 @@ r.assetAction("Dialogue", "Preview", [](EditorContext& ctx, const nova::AssetRec
 });
 ```
 
-- Embutidos: **Texture** (png/jpg/tga/bmp), **Model** (gltf/glb, com textura base color), **Prefab** (`.prefab.json`), **Scene** (`.scene.json`).
-- Arrastar para a viewport: modelos/prefabs são colocados onde o raio do mouse acerta (apoiados na superfície); texturas vão para a malha sob o mouse. Arrastar uma textura para um campo de textura do Inspector também funciona.
+- Tipos embutidos:
+
+  | Tipo | Extensões |
+  |---|---|
+  | **Texture** | `.png`, `.jpg`, `.jpeg`, `.tga`, `.bmp` |
+  | **Model** | `.gltf`, `.glb` (malhas, materiais, árvore dos nós, animações e esqueletos) |
+  | **Sound** | `.wav`, `.mp3`, `.flac` |
+  | **Shader** | `.vert`, `.frag`, `.comp`, `.rgen`, `.rmiss`, `.rchit`, `.rahit`, e as formas `.glsl` e `.spv` de cada um (ex.: `water.frag.glsl`) |
+  | **Prefab** | `.prefab.json` |
+  | **Scene** | `.scene.json` |
+
+- Arrastar para a viewport: modelos/prefabs são colocados onde o raio do mouse acerta (apoiados na superfície); sons viram uma entidade tocando em laço; texturas e fragment shaders vão para a malha sob o mouse. Arrastar uma textura para um campo de textura do Inspector também funciona.
 - Prefabs: selecione entidades → *Assets/Create Prefab from Selection*. Por código: `ctx.assets().createPrefab(entities, "prefabs/torre")` e `ctx.instantiateAsset(guid, posição)` (um passo de undo, seleciona o resultado).
 - *File/Import Asset...* (Ctrl+I) copia um arquivo externo (e os `.bin`/imagens de um glTF) para a pasta de assets.
 
@@ -312,7 +322,8 @@ Widgets prontos com o visual do editor: `nova::editor::widgets::vec3`, `widgets:
 | Entity/Create Empty, Cube, Sphere, Plane, Point Light | — |
 | Play/Play · Pause · Stop | F5 · F6 · Shift+F5 |
 | View/Tools/Move · Rotate · Scale · Local Space | W · E · R |
-| View/Show Selection Bounds · All Colliders · Light and Camera Gizmos · Grid | — |
+| View/Show Selection Bounds · All Colliders · Light and Camera Gizmos · Grid · World Seams | — |
+| View/Rotation Order (ordem dos ângulos de Euler no inspetor) | — |
 | Viewport: clique seleciona (Ctrl alterna, Shift adiciona); Hierarchy: Ctrl/Shift (intervalo) | — |
 | Hierarchy: arrastar uma entidade para outra (vira filha) ou para o espaço vazio (vira raiz); menu *Unparent* | — |
 | Game/Build and Reload · Reload Code · Reload When the DLL Changes | Ctrl+B · Ctrl+R · — |

@@ -8,11 +8,11 @@ PROJECT_BRIEF          = "C++20 game engine: Vulkan, ECS, Jolt Physics, ray trac
 OUTPUT_DIRECTORY       = build/docs
 CREATE_SUBDIRS         = NO
 
-INPUT                  = engine/src/nova editor/src/nova README.md docs/EDITOR.md
+INPUT                  = engine/src/nova editor/src/nova README.md docs/EDITOR.md docs/SCENES.md docs/PHYSICS.md docs/ANIMATION.md docs/RENDERER.md docs/SHADERS.md docs/WORLD_SPACE.md
 FILE_PATTERNS          = *.h *.md
 RECURSIVE              = YES
 # Backend implementation headers are internal; keep them out of the public reference.
-EXCLUDE_PATTERNS       = */rhi/vulkan/* */physics/jolt/* */platform/glfw/* */editor/detail/*
+EXCLUDE_PATTERNS       = */rhi/vulkan/* */physics/backend/* */platform/glfw/* */editor/detail/*
 USE_MDFILE_AS_MAINPAGE = README.md
 STRIP_FROM_PATH        = engine/src editor/src
 STRIP_FROM_INC_PATH    = engine/src editor/src

@@ -64,7 +64,7 @@ using FieldDrawer = std::function<bool(void* field, const reflect::FieldInfo& in
 /// struct NavmeshPlugin : nova::editor::Plugin {
 ///     void onRegister(nova::editor::Registry& r) override {
 ///         r.panel<NavmeshPanel>();
-///         r.command("Tools/Bake Navmesh", &bake, "Ctrl+B");
+///         r.command("Tools/Bake Navmesh", &bake, "Ctrl+Shift+B");
 ///     }
 /// };
 /// registry.plugin<NavmeshPlugin>();
@@ -157,7 +157,7 @@ public:
     Command& command(Command command);
     /// @brief Shorthand: id = `menuPath`, optional shortcut text (see KeyChord::parse).
     /// @code
-    /// registry.command("Tools/Drop Ball", [](EditorContext& ctx) { ... }, "Ctrl+B");
+    /// registry.command("Tools/Drop Ball", [](EditorContext& ctx) { ... }, "Ctrl+Shift+B");
     /// @endcode
     Command& command(const std::string& menuPath, std::function<void(EditorContext&)> execute,
                      std::string_view shortcut = {});

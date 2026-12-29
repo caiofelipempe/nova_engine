@@ -1,0 +1,442 @@
+# Espaço do mundo: histórico
+
+> **Nada aqui descreve a engine atual:** veja [WORLD_SPACE.md](WORLD_SPACE.md). Este arquivo guarda os modelos anteriores, os planos e os motivos das mudanças. Muitos nomes citados não existem mais no código.
+
+Os modelos, em ordem:
+1. **Unidade e bordas configuráveis** (fases 1–6): posições `int64` com escala do mundo, barreiras ou volta por eixo, e regiões de física com origem flutuante.
+2. **Toro fixo de 16 km** (etapas 1–6): posições `int32` Q13.18, estado em ponto fixo e Jolt determinístico.
+3. **O atual:** posições `int64` Q45.18, mundo sempre circular com tamanho por eixo, `WorldOrigin` e streaming por blocos.
+
+# Modelo 1: unidade e bordas configuráveis
+
+## Modelo
+
+- **`GlobalPosition`**: um ponto no mundo. Três `int64` em ponto fixo; a unidade (metros por passo
+  inteiro) é do mundo, padrão `2^-32 m` (32.32: ~0,2 nm de resolução).
+- **`GlobalOffset`**: deslocamento entre pontos, também `int64` na mesma unidade. Toda relação entre
+  pontos é inteira e exata: `b - a`, `a + d`, `d1 + d2`, `d * n`, comparação de distâncias
+  (quadrados em 128 bits). `a + (b - a) == b` sempre, bit a bit.
+- **`WorldSpace`**: configuração do mundo — unidade e, por eixo, tamanho e borda:
+  - **Barrier**: posições saturam nos limites (até 2^63 unidades por eixo, para toda diferença
+    caber num `int64`);
+  - **Wrap**: o eixo dá a volta (até 2^64 unidades; com o tamanho máximo a volta é o próprio overflow
+    do inteiro). A diferença entre dois pontos é sempre o caminho mais curto, atravessando a emenda.
+- **Metros só nas bordas**: `fromMeters(double)` / `toMeters() → double` para inicializar e exibir;
+  deslocamentos convertem de/para `vec3` (`float`) para geometria local, física e GPU. Operações não
+  exatas por natureza (`length`, `lerp`, rotação, escala) são feitas em `double` e voltam arredondadas
+  para a grade, sem acumular erro.
+- **Unidades métricas** (`nova/math/Units.h`): `LengthUnit` de nanômetro a megâmetro, `convertLength`,
+  `readableUnit` (escolhe a unidade para exibir). A escala do mundo e o tamanho dos eixos podem ser
+  dados em qualquer unidade (`setUnit(1, LengthUnit::Millimeter)`,
+  `setAxis(0, 50, LengthUnit::Kilometer, WorldBoundary::Wrap)`), e posições/deslocamentos convertem
+  direto (`fromUnits`, `toUnits`, `length(unit)`, `distance(a, b, unit)`), com uma única
+  multiplicação a partir dos passos inteiros.
+- Vértices, offsets de colliders, rotação, escala e velocidades continuam `float`: são locais e pequenos.
+
+```cpp
+nova::WorldSpace::setActive(nova::WorldSpace(nova::WorldSpaceDesc{}
+    .setUnit(1, nova::LengthUnit::Millimeter)                                   // passo de 1 mm
+    .setAxis(0, 50, nova::LengthUnit::Kilometer, nova::WorldBoundary::Wrap)     // X dá a volta em 50 km
+    .setAxis(1, 4, nova::LengthUnit::Kilometer, nova::WorldBoundary::Barrier)   // Y: barreira de 4 km
+    .setAxis(2, 50, nova::LengthUnit::Kilometer, nova::WorldBoundary::Wrap)));
+
+auto base = nova::GlobalPosition::fromUnits({12.5, 0, -3}, nova::LengthUnit::Kilometer);
+base += velocity * dt;                                       // float em metros → passo inteiro exato
+nova::GlobalOffset d = enemy - base;                         // exato, pelo caminho mais curto
+double km = d.length(nova::LengthUnit::Kilometer);
+```
+
+**Tamanho máximo por dimensão.** Para dizer só "quero no máximo 10 km por dimensão" e deixar a
+engine escolher a escala, use `WorldSpaceDesc::withMaxSize(10, LengthUnit::Kilometer)`: todos os
+eixos ficam com 10 km e a unidade vira a mais fina que cabe (10 km / 2^63 ≈ 1,1 fm com barreira;
+com `WorldBoundary::Wrap`, 10 km / 2^64). Com tamanhos diferentes por eixo, configure-os com
+`setAxis` e chame `fitUnit()`: a unidade passa a caber no maior eixo.
+
+```cpp
+scene.setWorldSpace(nova::WorldSpaceDesc::withMaxSize(10, nova::LengthUnit::Kilometer));
+```
+
+## Na cena (fase 2)
+
+- `TransformComponent::position` é um `GlobalPosition`. Atribuir metros continua natural
+  (`t.position = {0, 3, 10}`), mover usa deslocamentos (`t.position += velocity * dt`), e
+  `t.position - other.position` é um `GlobalOffset` exato. Para mexer num eixo só, guarde uma base e
+  some um deslocamento (`position = base + glm::vec3(0, y, 0)`).
+- `Scene::setWorldSpace(desc)` define o mundo da cena (as posições existentes são convertidas em
+  metros); `Scene::update` reativa o mundo da cena a cada frame.
+- Arquivos de cena gravam `"world": {"unit", "axes": [{"size", "boundary"}]}`. Posições são gravadas
+  como `[x, y, z]` em metros quando a conversão é exata (o caso comum, e o formato antigo — cenas
+  antigas carregam sem mudança); senão como `{"raw": [inteiros], "meters": [...]}`, exato.
+- Prefabs guardam deslocamentos exatos a partir da primeira entidade e são instanciados em qualquer
+  `GlobalPosition`.
+- `TransformComponent::matrixRelativeTo(origem)` dá a matriz com a translação medida a partir de um
+  ponto próximo (a câmera, na fase 3). `matrix()` ainda é absoluta em `float`.
+- Inspetor: posição em metros com `double` (o tooltip mostra a unidade legível e os passos inteiros);
+  editar um eixo move só ele, os outros continuam bit a bit.
+- A física usa uma origem flutuante (fase 4).
+
+## Renderização relativa à câmera (fase 3)
+
+- `CameraData` tem uma `origin` (`GlobalPosition`); `CameraData::relative(eye, orientação, ...)` e
+  `relativeLookAt(eye, direção, ...)` fazem do olho a origem. Tudo na `RenderScene` (transforms dos
+  draws, luzes, TLAS) é medido a partir dela, então a GPU só vê `float` pequenos — testado com a
+  cena inteira a 10.000 km da origem, onde o `float` absoluto tem precisão de 1 m.
+- `Scene::buildRenderScene` monta tudo relativo à câmera (`TransformComponent::matrixRelativeTo`).
+- Shaders: posições são relativas à câmera (`s.relativePos`, exato, é o que a iluminação usa);
+  `s.worldPos` é a posição de mundo **módulo 4096 m** (`NOVA_WORLD_TILE`), contínua para padrões
+  cujo período divide 4096 m (o checker, ruído em potências de 2) e precisa em qualquer lugar.
+  `FrameData::originTiled` leva a origem já reduzida (em inteiro, quando a unidade permite).
+- `DebugDraw` recebe `GlobalPosition` (metros em `vec3` convertem implicitamente) e guarda as linhas
+  relativas a uma origem própria (a câmera do frame anterior); o renderer corrige a diferença para a
+  câmera atual com um único deslocamento por render.
+- Editor: a câmera é uma `GlobalPosition`; o raio do mouse (`ViewportState::rayOrigin`), o picking
+  (`PickHit::point`), o ponto de spawn e o soltar de assets são exatos; o gizmo trabalha em espaço
+  da câmera e só regrava a posição quando ela de fato mudou.
+
+## Física com origem flutuante (fase 4)
+
+- O Jolt continua em `float`, mas em torno de `Scene::physicsOrigin()`, uma `GlobalPosition`:
+  corpos entram como `posição − origem` e voltam como `origem + p`.
+- A origem segue um foco: `Scene::setPhysicsFocus(p)` (ex.: o jogador) ou, sem foco, a câmera
+  principal. Quando o foco passa de `physicsRebaseDistance` (1024 m) da origem, todos os corpos são
+  deslocados de uma vez (`PhysicsWorld::shiftOrigin`), mantendo velocidades e sono. O deslocamento é
+  um valor que o `float` representa exatamente, então origem inteira e Jolt nunca divergem.
+- A precisão é a do `float` em torno do foco: ~0,06 mm a 1 km, ~0,5 mm a 5 km. Corpos longe do foco
+  (ex.: outro jogador a dezenas de km) ficam menos precisos — várias regiões de física são a fase 6.
+- Consultas (`raycast`, `sweep*`) recebem `GlobalPosition` (metros convertem implicitamente) e
+  `SceneHit::point` / `sweptPoint` e `Collision::point` / `otherPoint` são `GlobalPosition`.
+- **Barreiras:** bordas de eixos `Barrier` a menos de `barrierWallRange` (8 km) da origem viram
+  paredes estáticas no Jolt (sem restituição própria), recriadas a cada rebase. Encostar nelas chama
+  `Script::onWorldBoundary(WorldBoundaryHit{axis, side, point, normal})`; raycasts acertam a parede
+  com `entity` inválida. Movimentos sem física (scripts, kinematic) saturam na borda pela própria
+  aritmética de `GlobalPosition`.
+- **Volta (Wrap):** como as posições relativas usam o caminho mais curto, corpos dos dois lados da
+  emenda são vizinhos para o Jolt quando o foco está perto dela, e um corpo que atravessa a emenda
+  reaparece do outro lado.
+- Testado com a cena física inteira a 10.000 km da origem (pilha de caixas estável, consultas
+  corretas), onde o Jolt em coordenadas absolutas teria precisão de 1 m.
+
+## Editor (fase 5)
+
+- Painel **World**: passo (unidade) e, por eixo, tamanho e borda, cada valor na unidade métrica que
+  for mais cômoda; "Finest step for these sizes" (`fitUnit`) e "Every axis at most this"
+  (o `withMaxSize`); prévia do resultado já com os limites aplicados; Apply / Revert. Mostra também a
+  posição da câmera e, durante o Play, a origem da física. Fica bloqueado durante o Play.
+- `EditorContext::setWorldSpace(desc)` aplica como **um passo de undo**: entidades e a câmera do editor
+  mantêm o lugar em metros; o undo volta as configurações e cada posição bit a bit.
+- *View/Show World Bounds* (ligado por padrão): bordas `Barrier` em vermelho e emendas `Wrap` em
+  ciano, como uma grade ancorada no mundo, quando estão a menos de 300 m da câmera.
+- A câmera do editor atravessa a emenda sem pulo, e renderização, picking e gizmo veem o mundo
+  contínuo através dela (coberto pelos testes do editor).
+- A posição da câmera aparece no canto da viewport, na unidade mais legível.
+
+## Regiões de física e determinismo (fase 6)
+
+- **Focos:** `scene.setPhysicsFoci({p1, p2, ...})` (ex.: um por jogador); sem focos, a câmera principal.
+- **Regiões:** focos a menos de `2 × physicsRegionRadius` (padrão 4 km) formam uma região — um mundo
+  Jolt próprio com origem flutuante no **centróide** dos seus focos. Focos distantes viram regiões
+  separadas, cada uma precisa em volta dos seus jogadores; quando eles se aproximam, as regiões se
+  fundem (e se separam de novo ao se afastarem).
+- **Corpos:** um corpo dinâmico/kinematic pertence à região do foco mais próximo, se estiver a menos
+  de `physicsRegionRadius` (+ o tamanho do collider); fora disso fica **dormente** — congelado, sem
+  corpo no Jolt, com a velocidade guardada (`setLinearVelocity`/`addImpulse` num corpo dormente
+  atualizam essa velocidade) — e volta a simular, com a mesma velocidade, quando um foco se aproxima.
+  Corpos estáticos entram em todas as regiões que alcançam. `scene.isPhysicsDormant(e)`.
+- `physicsRegionRadius = 0` → alcance ilimitado: uma região só com tudo (o comportamento da fase 4).
+- Consultas vão para a região em volta da origem da consulta; `physicsRegionCount()`,
+  `physicsOrigin(i)`, `physicsBodyCount()`. O painel World mostra as regiões e edita a distância de
+  simulação; o painel Renderer conta corpos e regiões.
+- **Determinismo:** mesmo build + mesma cena + mesmas entradas → mesmo resultado, bit a bit,
+  passo a passo (inclusive com rebases e troca de região: tudo é decidido em ordem determinística, a
+  aritmética de posição/tempo é inteira e o Jolt é determinístico mesmo com várias threads).
+  `scene.stateHash()` resume posições exatas, rotações, escalas e velocidades em ordem de UUID — para
+  detectar dessincronização em lockstep ou validar replays.
+- **Entre plataformas/compiladores** o Jolt precisa ser compilado com `CROSS_PLATFORM_DETERMINISTIC=ON`
+  (o port do vcpkg fixa `OFF`; um overlay port resolve, com algum custo de desempenho). A parte da
+  engine já é inteira/IEEE estrita; não há `fast-math`.
+
+## Renderização circular (mundos que dão a volta): plano original, depois feito (veja Renderização na emenda)
+
+> Feito em boa parte, com a opção `NOVA_WRAP_RENDER_MODES` (`wrapShift`, `wrapRepeat`): veja
+> [Renderização na emenda](WORLD_SPACE.md#renderização-na-emenda-nova_wrap_render_modes). Texto original abaixo.
+
+Hoje a física é circular, mas a renderização desenha cada objeto **uma vez**, na cópia mais próxima
+da câmera. Basta enquanto o alcance da visão (`farClip`) for menor que meia volta; num mundo de 60 m
+vendo a 400 m, o mundo deveria se repetir até o horizonte — e só aparece uma volta.
+
+Plano:
+- **Opcional, sem custo quando não precisa:** uma configuração (ex.: `RenderSettings::wrapCopies`
+  = `Off` / `Auto` / `On`, padrão `Off`). Desligada, o caminho atual não muda (nenhum teste de
+  cópia). Em `Auto`, as cópias só são consideradas quando o mundo tem eixo com volta **e** o alcance
+  da câmera passa de meia volta desse eixo — num mundo grande isso nunca acontece, então nada extra
+  roda. A decisão é feita uma vez por frame (por câmera), não por objeto.
+- **Cópias por volta:** para cada eixo com volta, gerar as cópias de cada objeto deslocadas de
+  `k × tamanho do eixo`, para todo `k` cuja cópia caia dentro do alcance da câmera
+  (`|k| ≤ ceil(farClip / tamanho)`); combinar os eixos (X × Z). Cópias em lugares diferentes não são
+  duplicatas: um objeto atravessando a emenda deve mesmo aparecer duas vezes, uma de cada lado.
+- **Estabilidade:** testar todas as cópias no alcance (não só a "mais próxima") — senão um objeto a
+  meia volta pula de lado entre frames.
+- **Culling por cópia:** frustum culling de cada cópia contra a câmera (bounds da malha × transform),
+  para o custo crescer só com o que aparece; limite de cópias por objeto e por frame.
+- **Desenho por instâncias:** as cópias de uma malha viram instâncias extras no mesmo draw (o
+  `InstanceData` já é por instância), sem novos objetos no ECS.
+- **O resto do frame:** luzes pontuais também replicadas; TLAS (sombras por ray tracing) com as
+  cópias, senão objetos do outro lado da emenda não projetam sombra; DebugDraw e picking cientes das
+  cópias (clicar numa cópia seleciona o objeto original).
+- **Física:** a janela `float` já cobre uma volta em torno do foco; colisões **entre** cópias
+  (um corpo encostando na própria cópia em mundos menores que ele) ficam como caso-limite documentado.
+- Testes: um mundo pequeno com `farClip` maior que várias voltas deve desenhar as cópias certas, sem
+  saltos ao mover a câmera e sem cópias fora do campo de visão.
+
+## Cenários de teste: mundo pequeno com bordas fechadas e abertas
+
+> Histórico: o mundo com barreiras saiu. Os cenários atuais estão em
+> [Cenários](WORLD_SPACE.md#cenários).
+
+No editor, menu **Game/Scenarios**:
+- **Small World: Closed Edges** — 60 × 40 × 60 m com barreira em todos os eixos. Bolas andam e
+  são chutadas em direções novas; ao tocar uma borda elas piscam (`onWorldBoundary`) e quicam como
+  bilhar. A grade vermelha mostra as barreiras; a câmera do editor para na borda.
+- **Small World: Open Edges (wrap)** — X e Z dão a volta a cada 60 m (Y é barreira de 40 m). O
+  chão são 6 × 6 ladrilhos, sempre desenhados e simulados pelo caminho mais curto, então ele te
+  cerca mesmo na emenda; bolas rolam para sempre atravessando as emendas; pilares marcam os dois
+  lados da emenda X (vermelho em +27 m, azul em −27 m) e a emenda Z (amarelo). A câmera começa
+  olhando para a emenda X: voe por ela (RMB + WASD) e o mundo continua.
+
+Aperte **Play** (F5) para a física; o painel **World** mostra as configurações e a origem da
+física. O código é `editor/game/WorldScenarios.cpp`; os mesmos cenários rodam sem tela em
+`tests/ScenarioTests.cpp` (nada sai do mundo fechado e as bordas são tocadas; no aberto, toda bola
+dá mais de duas voltas sem cair do chão).
+
+Correção que estes cenários revelaram: num mundo que dá a volta em menos que a distância de rebase,
+a janela `float` da física não acompanhava os corpos — uma bola que atravessava a emenda caía pelo
+chão. Agora, em mundos com volta, o rebase acompanha os focos a cada 1/8 do menor eixo com volta e,
+a cada atualização, corpos a mais de meia volta da origem são recolocados no ponto equivalente pelo
+caminho curto (velocidade mantida).
+
+## Fases
+
+1. **Tipos e aritmética** — `WorldSpace`, `GlobalPosition`, `GlobalOffset`, `UInt128`, conversões,
+   helpers (`lerp`, `moveTowards`, `rotateAround`), testes headless. Nada do resto da engine muda.
+2. **Cena** — `TransformComponent::position` vira `GlobalPosition`; a cena guarda o `WorldSpace`
+   (serializado); reflexão/serialização do novo tipo (JSON exato em inteiros + metros legíveis);
+   inspetor e gizmo em metros; migração de cenas antigas (`vec3`) e de todo o código existente.
+3. **Renderização relativa à câmera** — `buildRenderScene` converte cada transform para
+   `objeto − câmera` em `float`; a câmera fica na origem para a GPU; TLAS idem; DebugDraw e picking
+   recebem posições globais.
+4. **Física com origem flutuante** — o Jolt continua em `float`, numa origem local inteira que segue um
+   foco (câmera/jogador) e é rebaseada ao se afastar; consultas e eventos de contato usam
+   `GlobalPosition`; planos estáticos de colisão nas barreiras próximas; evento
+   `Script::onWorldBoundary`.
+5. **Editor** — painel de configurações do mundo, desenho das barreiras e emendas, câmera do editor
+   atravessando a emenda sem pulo.
+6. **Regiões de física e determinismo** — vários focos (jogadores distantes), cada grupo com seu
+   mundo físico; corpos dormentes fora do alcance; hash de estado para lockstep/replay.
+7. **Futuro: backend de física com posições inteiras nativas** — para um motor de física próprio
+   em ponto fixo:
+   - capacidade declarada pelo backend (ex.: `caps().globalPositions`);
+   - variante inteira do contrato do `PhysicsWorld`: criação de corpos, transforms, consultas e
+     eventos de contato em `GlobalPosition`/`GlobalOffset`, e `step(Duration)` em vez de `f32`;
+   - na cena, com um backend inteiro: uma região só, origem zero, sem rebase e sem `float` no
+     caminho (determinismo entre plataformas); com o Jolt, o caminho atual continua igual;
+   - um backend esqueleto que passe nos testes de interface, para o motor próprio nascer encaixado.
+   Do lado do motor: matemática de ponto fixo para rotações/quaternions, raiz e trigonometria
+   determinísticas, colisão (GJK/EPA ou formas analíticas) e solver — velocidades e rotações
+   podem ser ponto fixo de 32 bits; posições usam os 64 bits de `GlobalPosition`.
+
+   **Diretriz de desenho: corpo global, forma local.**
+   - Posição do corpo em `GlobalPosition` (`int64`); forma e vértices (poliedros, malhas de colisão,
+     offsets) em coordenadas **locais ao corpo** de 32 bits — `float`, ou ponto fixo 16.16
+     (±32 km com 15 µm de precisão) para um motor inteiro determinístico. A unidade do mundo
+     (2⁻³² m) não serve para o local: em 32 bits ela cobriria só ±0,5 m.
+   - Fase ampla em inteiro (AABBs em `int64` ou por célula); para cada par próximo,
+     `posB − posA` exato em `int64` vira um deslocamento pequeno, e a colisão estreita (GJK/EPA,
+     SAT) e o solver rodam num **referencial local ao par**, ancorado num dos corpos — o mesmo
+     princípio da renderização relativa à câmera.
+   - Corpos gigantes (terrenos de km) são fatiados em pedaços, cada um com origem global própria e
+     vértices locais pequenos.
+   - `int64` em tudo não ajuda: a precisão necessária é relativa ao tamanho do corpo, e vértices em
+     `int64` dobram memória e banda e tornam a rotação (produtos de 128 bits, metade da largura
+     SIMD) várias vezes mais lenta.
+
+   **Contrato global (feito):** a engine fala com a física só em posições globais.
+   - `physics::PhysicsWorld` é o contrato da engine: `BodyDesc::position` é `GlobalPosition`,
+     a forma (`ShapeDesc`) é local ao corpo, consultas e contatos devolvem `GlobalPosition`,
+     `moveKinematic`/`step` recebem `Duration`; `setFocus(SimulationFocus)` passa focos, alcance,
+     distância de rebase e alcance das paredes como dicas; barreiras chegam como
+     `kWorldBoundaryUserData`.
+   - `physics::local::World` é o contrato `float` relativo a uma origem — o que o Jolt
+     (`JoltPhysicsWorld`) implementa. Só o backend o vê (não está em `Nova.h`).
+   - `physics::FloatingOriginWorld` implementa o contrato global sobre mundos `local`: regiões,
+     rebase, corpos dormentes, troca de região e paredes saíram da `Scene` e vivem aqui. É o único
+     lugar onde posições globais viram `float`. `PhysicsWorld::create(Backend::Jolt)` devolve o Jolt
+     envolvido nele.
+   - Um motor que trabalhe em inteiros implementa `PhysicsWorld` direto e entra com
+     `scene.startSimulation(makeScope<MeuMundo>())` — testado com um backend inteiro mínimo a
+     10.000 km da origem (posições exatas na ida e na volta, sem origem flutuante).
+   - Tipos glm: `GlobalPosition` guarda `glm::i64vec3`; `GlobalOffset` *é* um `glm::i64vec3`
+     (operadores exatos/saturados próprios); formas e vértices locais são `glm::vec3`; um motor
+     inteiro usaria `glm::i32vec3` em 16.16 para o local.
+
+   **Estado atual da estrutura em relação a essa diretriz:**
+   - Já segue: posição da entidade é `GlobalPosition`; colliders (`halfExtents`, `radius`,
+     `offset`) são locais em `float`; vértices de malha (renderização) são locais ao objeto.
+   - Já segue também: o contrato da engine é global (acima); a conversão para `float` ficou
+     confinada ao adaptador do Jolt.
+   - Ainda não segue: dentro do Jolt, fase ampla e colisão rodam em `float` no espaço da região
+     (preciso até alguns km, não determinístico entre plataformas) — é a natureza do Jolt; não há
+     fatiamento de corpos grandes nem tipo local em ponto fixo.
+   - Formas (feito): Cylinder, **ConvexHull** e **Mesh** com vértices locais em `ShapeGeometry`,
+     compartilhada por ponteiro (corpos e regiões não copiam a malha; o Jolt guarda as formas
+     construídas em cache). Poliedros entram no contrato como **pontos**, não como faces: o Jolt
+     constrói a própria envoltória (faces, planos) e descartaria faces dadas; um motor próprio deve
+     derivar dos pontos a estrutura que a colisão dele usa (half-edge com planos de face via
+     quickhull, para SAT e recorte de contatos; o GJK só precisa dos vértices).
+   - O que falta para o motor próprio: o próprio motor (envoltória/half-edge, colisão por par em
+     referencial local, solver em ponto fixo).
+
+# Modelo 2: toro fixo de 16 km
+
+## Reformulação: ponto fixo e mundo de 16 km (etapas 1–6 feitas; blocos adiados)
+
+Texto do plano, com as etapas feitas marcadas no fim. Substituiu o modelo 1 (posição `int64` com unidade configurável, origem
+flutuante, regiões e dormência) por um mais simples e determinístico.
+
+### Motivação
+- **Determinismo:** estado do mundo inteiro em ponto fixo, com soma exata e volta exata, sem depender
+  da ordem das operações em `float`. A física usa o Jolt compilado com `CROSS_PLATFORM_DETERMINISTIC`:
+  mesmo resultado bit a bit entre plataformas, com custo de cerca de 8%.
+- **Simplicidade:** o mundo cabe na faixa em que o `float32` do Jolt é preciso, então a física recebe
+  as posições direto, sem origem flutuante.
+- **Sem 128 bits:** diferenças cabem em `i32`, quadrados em `i64`, e a soma dos três em `u64`
+  (3 · 2⁶² < 2⁶⁴).
+
+### O mundo: toro de 16 km
+- A posição é `i32` em **Q13.18** (passo 2⁻¹⁸ m ≈ 3,8 µm, ±8.192 m).
+- O mundo é **sempre circular**: a volta é o próprio estouro do `int32`, um toro de 16.384 m por eixo.
+  Sem barreiras e sem tamanho ou unidade configuráveis.
+- A conta é feita em `uint32` e convertida, porque estouro de inteiro com sinal é comportamento
+  indefinido em C++. A diferença pelo caminho mais curto sai sozinha: `int32(a − b)`.
+- Na física, fica só uma camada fina para a emenda do toro: a janela de uma volta acompanha o foco, e
+  os corpos são levados para a volta mais próxima dele.
+
+### Tipos e pontos (lib `fpm`, `fpm::fixed<int32_t, int64_t, F>`)
+O ponto de cada tipo foi escolhido para cobrir a menor variação que o Jolt 5.5 resolve:
+- tolerância de colisão: 0,1 mm;
+- manifold: 1 mm;
+- limiar de sono: 0,03 m/s, que a 60 Hz dá 0,5 mm por passo;
+- restituição: só a partir de 1 m/s.
+
+**Regra:** o passo de cada tipo produz, em 1/60 s, uma variação de no máximo 3,8 µm, abaixo de 1/25
+da tolerância de colisão. Por exemplo, para a força: 4 mN em 1 kg por (1/60 s)² dá 1,1 µm.
+
+| Atributo | Tipo | Passo | Faixa |
+|---|---|---|---|
+| Posição, tamanhos, offsets, âncoras | Q13.18 | 3,8 µm | ±8.192 m (volta de 16.384 m) |
+| Velocidade, aceleração, gravidade, velocidade angular | Q15.16 | 15 µm/s · 1,5×10⁻⁵ rad/s | ±32.768 |
+| Ângulos | Q3.28 | 3,7×10⁻⁹ rad | ±8 rad |
+| Quaternion | Q1.30 | 9,3×10⁻¹⁰ | ±2 |
+| Escala, coeficientes, massa | Q15.16 | 1,5×10⁻⁵ | ±32.768 |
+| Força, impulso, torque | Q23.8 | 4 mN | ±8,4 MN |
+| Posição global no modo grande | `i64` Q45.18 | 3,8 µm | ±3,5×10¹³ m |
+| Tempo | `Duration` (flicks em `i64`, como hoje) | — | — |
+
+Entram em ponto fixo os atributos de **simulação**:
+- transform: posição, rotação, escala;
+- componentes de física, joints e personagem;
+- gravidade;
+- a API de física e de scripts.
+
+O rendering (câmera, luzes, materiais) continua em `float`. A conversão acontece só nas fronteiras:
+Jolt, renderer e ImGui.
+
+### O que sai
+- `math/Integer.h` (`UInt128` e as operações saturadas). O `Duration` ganha as suas próprias
+  operações saturadas em `i64`.
+- `FloatingOriginWorld`, com as regiões, o rebase, a dormência e as paredes nas barreiras.
+- Os ajustes de cena que dependiam disso: `physicsRegionRadius`, `physicsRebaseDistance`,
+  `barrierWallRange`, `isPhysicsDormant`, `physicsOrigin`, `physicsRegionCount`.
+- Unidade e tamanhos configuráveis do mundo, e a borda `Barrier`.
+- Os cenários Small World de 60 m deixam de existir como mundos próprios. Os testes passam a ficar
+  dentro de ±8 km.
+
+### O que muda
+- **`GlobalPosition`/`WorldSpace`:** `i32` Q13.18, com a volta pelo estouro.
+- **Reflexão:** `FieldKind::Fixed`, `FixedVec3` e `FixedQuat`, com os `fracBits` no `FieldInfo`.
+- **Serialização:** em metros, com `raw` em `i32` quando a conversão não for exata. Arquivos antigos
+  com `raw` em `i64` são lidos pelos metros.
+- **Editor:** o painel World só mostra o toro, e os widgets de ponto fixo convertem para `float` só
+  para exibir.
+- **Renderer:** o `tiledOrigin` e o `kWorldTile` são ajustados à volta de 16 km.
+- **Física:** `PhysicsWorld::create` devolve um adaptador direto sobre o Jolt (local = global, em
+  metros). O contrato frontend/backend é mantido, para o adaptador de blocos do modo grande entrar no
+  mesmo lugar.
+- **Scripts:** `onUpdate(Duration)`, mantendo o atalho em `float`.
+
+### Mundo grande por blocos (opção de compilação `NOVA_LARGE_WORLDS`)
+Para um mundo contínuo maior que 16 km, sem tela de carregamento.
+
+- **Posição global** em `i64` **Q45.18**, com a mesma fração. Mundos que cabem em ±8 km têm os mesmos
+  valores brutos nos dois modos, então os arquivos são compatíveis.
+- **Blocos de 4096 m** (2³⁰ passos). A física roda numa **janela 3×3** em volta do foco, em
+  coordenadas `i32` locais ao bloco do meio. Isso garante pelo menos um bloco inteiro simulado em
+  volta do jogador e cabe em ±6.144 m.
+- **Recentrar é exato:** a origem anda um bloco, uma potência de 2, então o deslocamento é exato em
+  inteiro e em `float`. O bloco do meio só troca quando o foco passa da divisa por 1/8 de bloco.
+  Corpos fora da janela ficam dormentes, com o estado guardado.
+- **Streaming com histerese:**
+  - carrega o que entra no **5×5**;
+  - descarrega só o que sai do **7×7**, depois de N segundos fora (ou por LRU, com orçamento de
+    memória);
+  - fila de carregamento por prioridade (o mais perto primeiro), com cancelamento do que deixou de
+    ser necessário.
+
+  Andar de um lado para o outro numa divisa não carrega nem descarrega nada.
+- **Divisão de responsabilidades:** o mecanismo (janela, recentrar, dormência, fila, eventos
+  `onChunkLoad`/`onChunkUnload`) fica na engine, porque precisa manter física, renderização e consultas
+  consistentes. O **conteúdo** de cada bloco (entidades, terreno, de onde vem) é do jogo.
+
+### Bordas do mundo (substituído)
+As bordas `Wrap`/`Barrier` recortadas do toro saíram: veja
+[Posições e tamanho do mundo](WORLD_SPACE.md#posições-e-tamanho-do-mundo).
+
+### Etapas de implementação
+1. ✅ Ponto fixo: `fpm` via `FetchContent`, `math/Fixed.h` (aliases, `FixedVec3`, `FixedQuat`), testes de
+   exatidão e de limites (`tests/FixedTests.cpp`).
+2. ✅ Fim do `Integer.h` (o `Duration` tem as suas próprias operações saturadas).
+3. ✅ Posição Q13.18 circular: `GlobalPosition`, `WorldSpace`, serialização (só metros, que são exatos),
+   painel World (informativo), emendas no editor, renderer, cenários (arena com paredes e a emenda do
+   toro) e testes.
+4. ✅ Física direta no Jolt, saindo o `FloatingOriginWorld`: `physics/backend/TorusWorld` (um mundo Jolt,
+   janela que segue o foco, volta mais próxima, juntas ao mundo recolocadas), contrato com
+   `setFocus(GlobalPosition)` e `origin()`, sem regiões, dormência nem `onWorldBoundary`.
+5. ✅ Atributos de simulação em ponto fixo, com reflexão, serialização, widgets e as APIs de física e de
+   scripts:
+   - `Fixed<F>` virou uma classe fina sobre `fpm::fixed` (zero por padrão, números entram implicitamente
+     e arredondados, contas e comparações com números, formatos que não se misturam, `float` só
+     explícito);
+   - transform (rotação `FixedQuat`, escala `ScalarVec`), componentes de física, juntas, personagem e
+     `PhysicsSettings::gravity`; `Scene::addForce`/`addImpulse` em `ForceVec`, `setLinearVelocity`/
+     `linearVelocity` em `SpeedVec`; `rotate`/`rotateLocal` em ponto fixo (seno e cosseno do `fpm`);
+   - reflexão `FieldKind::Fixed`/`FixedVec3`/`FixedQuat` com `fracBits` e acesso ao valor bruto;
+     arquivos com o decimal mais curto que volta aos mesmos bits; widgets que só gravam o que foi
+     editado;
+   - `Script::onUpdate(Duration)`, com `onUpdate(float)` como atalho;
+   - a conversão para `float` fica no `ScenePhysics.cpp` (o contrato `physics::PhysicsWorld` continua
+     em `float` fora das posições: é a fronteira com o motor), no renderer e no ImGui. As consultas
+     (raycast, sweep, overlap) recebem direções e distâncias em `float`: não são estado.
+6. ✅ Jolt determinístico: overlay port do vcpkg (`cmake/vcpkg-ports/joltphysics`, a mesma 5.5.0, ligado
+   em `vcpkg-configuration.json`) com `CROSS_PLATFORM_DETERMINISTIC=ON`; o CMake recusa um Jolt sem
+   `JPH_CROSS_PLATFORM_DETERMINISTIC`. O teste `physics` confere um hash de estado de referência,
+   gravado e igual em Debug e Release (MSVC x64); outra plataforma tem de chegar ao mesmo valor.
+7. ✅ Modo grande: as posições são `int64` Q45.18, a física segue um `WorldOrigin` (em [WORLD_SPACE.md](WORLD_SPACE.md)) e o
+   mundo carrega e simula por blocos em volta do foco ([Streaming por blocos](WORLD_SPACE.md#streaming-por-blocos)), sem flag de
+   compilação.
+
+# A passagem para o modelo atual
+
+- Saíram `WorldBounds`, `WorldEdge::Barrier`, as paredes e as paradas pelo centro. `Script::onWorldEdge` virou `onWorldWrap(WorldWrapHit{axis, side})`.
+- O recentrar da física podia deixar a origem a até 2 km do foco; com a grade de células do `WorldOrigin`, ela fica a no máximo 160 m.
+- As cópias dos corpos estáticos eram corpos à parte. Uma bola a 9 m/s era jogada para cima a 2,3 m/s na junta; com as cópias na forma do próprio corpo, sobe 0,06 m/s.
+- `math/Fixed.h` e `math/Rotation.h` deram lugar a `Scalar.h`, `Vec3.h` e `Quat.h`, e o `Scalar` genérico (Q15.16) a um tipo por grandeza.
+- As chaves de rotação da animação e o giro dos corpos kinematic usavam `glm::slerp`, que chama `std::acos`; passaram a usar `nova::slerp`.
