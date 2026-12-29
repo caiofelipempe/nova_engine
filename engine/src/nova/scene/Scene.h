@@ -8,6 +8,7 @@
 #include "nova/renderer/Renderer.h"
 #include "nova/scene/Animation.h"
 #include "nova/scene/AudioComponents.h"
+#include "nova/scene/Chunks.h"
 #include "nova/scene/Entity.h"
 #include "nova/scene/Script.h"
 
@@ -21,16 +22,19 @@
 
 namespace nova {
 
+struct ChunkJob;
+class ChunkLoader;
+
 /// @brief Result of a Scene raycast or sweep.
 /// @see physics::QueryHit for how the three normals differ on edges and corners.
 struct SceneHit {
     Entity entity;                      ///< Hit entity.
     GlobalPosition point;               ///< Contact point on the hit entity.
-    glm::vec3 normal{0.0f};             ///< Contact normal (separation direction), pointing towards the query.
-    glm::vec3 hitSurfaceNormal{0.0f};   ///< Hit entity's surface normal at `point`.
+    UnitVec normal;                     ///< Contact normal (separation direction), pointing towards the query.
+    UnitVec hitSurfaceNormal;           ///< Hit entity's surface normal at `point`.
     GlobalPosition sweptPoint;          ///< Sweeps: contact point on the swept shape (the query origin for raycasts).
-    glm::vec3 sweptSurfaceNormal{0.0f}; ///< Sweeps: swept shape's surface normal at `sweptPoint` (zero for raycasts).
-    f32 distance = 0.0f;                ///< Distance travelled until contact (0 = overlapping at the start).
+    UnitVec sweptSurfaceNormal;         ///< Sweeps: swept shape's surface normal at `sweptPoint` (zero for raycasts).
+    Distance distance;                  ///< Distance travelled until contact (0 = overlapping at the start).
 };
 using SceneRaycastHit = SceneHit; ///< Alias kept for readability at raycast call sites.
 
@@ -128,16 +132,16 @@ public:
     ///        bind pose to the pose; see MeshData::posed). False without a skin, a skeleton or its root.
     bool skinPose(Entity entity, std::vector<glm::mat4>& joints);
     /// @brief Changes `entity`'s AnimatorComponent (added if missing) to `clip`, cross-fading
-    ///        from the clip it was playing over `fadeSeconds` (0: at once). The new clip starts
+    ///        from the clip it was playing over `fade` (zero: at once). The new clip starts
     ///        from its beginning; the old one keeps playing while it fades out.
-    void playAnimation(Entity entity, std::shared_ptr<const AnimationClip> clip, f32 fadeSeconds = 0.0f, bool loop = true);
+    void playAnimation(Entity entity, std::shared_ptr<const AnimationClip> clip, Duration fade = {}, bool loop = true);
     /// @brief Same, with the clip by reference (saved in AnimatorComponent::clip; resolved
     ///        through the animation source).
-    void playAnimation(Entity entity, const std::string& clip, f32 fadeSeconds = 0.0f, bool loop = true);
+    void playAnimation(Entity entity, const std::string& clip, Duration fade = {}, bool loop = true);
     /// @brief Mixes `clip` into `entity`'s animator with `weight` (relative to the main clip's,
     ///        which is 1 once faded in); calling it again changes the weight, 0 removes it. With
     ///        `sync`, it follows the main clip's phase (a walk and a run, feet in step).
-    void blendAnimation(Entity entity, std::shared_ptr<const AnimationClip> clip, f32 weight, bool sync = true);
+    void blendAnimation(Entity entity, std::shared_ptr<const AnimationClip> clip, Weight weight, bool sync = true);
     /// @brief Same, with every option: Average or Override, and a mask of the nodes it moves
     ///        (bone masks: e.g. an Override of weight 1 on "Hips/Spine" waves the upper body while
     ///        the main clip walks the rest).
@@ -224,6 +228,10 @@ public:
     void setLinearVelocity(Entity e, const SpeedVec& velocity);
     /// @brief Linear velocity (m/s) of the entity's body; zero without a body.
     SpeedVec linearVelocity(Entity e);
+    /// @brief Sets the angular velocity of the entity's body (around each world axis). No-op without a body.
+    void setAngularVelocity(Entity e, const AngleSpeedVec& velocity);
+    /// @brief Angular velocity of the entity's body (around each world axis); zero without a body.
+    AngleSpeedVec angularVelocity(Entity e);
     /// @brief Teleports the body to the entity's current transform and zeroes its velocity
     ///        (e.g. after moving it with an editor gizmo).
     void syncTransformToPhysics(Entity e);
@@ -253,6 +261,44 @@ public:
     void setPhysicsSettings(const PhysicsSettings& settings);
     /// @}
 
+    /// @name Streaming
+    /// A large world loaded and simulated by chunks around the focus (see Chunks.h): the game fills
+    /// chunks (setChunkSource), the scene loads the nearest ones, unloads those left behind and
+    /// keeps what is far from the focus dormant (out of the physics engine, as it was).
+    /// @{
+    /// @brief Turns streaming on or off and sets its grid and rings (off by default).
+    void setChunkStreaming(const ChunkSettings& settings);
+    /// @brief The streaming settings.
+    const ChunkSettings& chunkStreaming() const { return m_chunks; }
+    /// @brief What fills and empties chunks (the game's content).
+    ///        Chunks being prepared for the previous source are dropped.
+    void setChunkSource(ChunkSource source);
+    /// @brief The chunk a position is in (0 on the axes that are not subdivided).
+    ChunkCoord chunkOf(const GlobalPosition& p) const;
+    /// @brief The chunk `dx`, `dy`, `dz` chunks away from `c`, around the circular world (as the
+    ///        scene records it: isChunkLoaded and the rest take these coordinates).
+    ChunkCoord neighborChunk(const ChunkCoord& c, i64 dx, i64 dy, i64 dz) const;
+    /// @brief The chunk the rings are around (it follows the focus with hysteresis).
+    ChunkCoord focusChunk() const;
+    /// @brief Is the chunk loaded?
+    bool isChunkLoaded(const ChunkCoord& c) const;
+    /// @brief Is the chunk being prepared on a loader thread (ChunkSource::prepare), or waiting to be applied?
+    bool isChunkLoading(const ChunkCoord& c) const { return m_pendingChunks.contains(c); }
+    /// @brief How many chunks are being prepared or waiting to be applied.
+    size_t loadingChunkCount() const { return m_pendingChunks.size(); }
+    /// @brief Every loaded chunk.
+    std::vector<ChunkCoord> loadedChunks() const;
+    /// @brief Is the entity's body or character dormant (beyond the physics ring)?
+    bool isDormant(Entity e) const;
+    /// @brief How many bodies and characters are dormant.
+    size_t dormantCount() const { return m_dormantBodies.size() + m_dormantCharacters.size(); }
+    /// @brief For how long a loaded chunk has been out of the kept ring (zero: inside it).
+    Duration chunkOutFor(const ChunkCoord& c) const {
+        const auto it = m_loadedChunks.find(c);
+        return it == m_loadedChunks.end() ? Duration() : it->second.outFor;
+    }
+    /// @}
+
     /// @name World
     /// The world is circular on every axis: its size per axis (WorldSize, 16 384 m by default) is
     /// where leaving one side enters the other. Positions go around it by themselves (the scene
@@ -269,55 +315,57 @@ public:
     void activateWorld() const { WorldSize::setActive(m_worldSize); }
 
     /// @brief Hash of the simulation state: every entity's exact position, rotation, scale and body
-    ///        velocities, in UUID order. Two runs of the same scene with the same inputs give the same
+    ///        velocities (linear and angular), in UUID order. Two runs of the same scene with the same inputs give the same
     ///        hash step after step (lockstep / replay desync checks).
     u64 stateHash();
     /// @}
 
     /// @name Queries
     /// All queries return `std::nullopt` / nothing when nothing is hit or when the scene is not
-    /// simulating. `direction` need not be normalized. `ignore` skips one entity (typically the
+    /// simulating. Fixed point in and out: `direction` is a UnitVec (it need not be normalized, but
+    /// each axis must be within ±2), distances and sizes Distance / Length, rotations Quat (a
+    /// `glm::vec3`, a number or a `glm::quat` converts implicitly). `ignore` skips one entity (typically the
     /// caller); `layerMask` keeps only bodies of those layers (physics::layerBit(),
     /// PhysicsSettings::maskOf()). Sensors are never reported.
     /// @{
     /// @brief Closest entity hit by a ray.
-    std::optional<SceneHit> raycast(const GlobalPosition& origin, const glm::vec3& direction, f32 maxDistance = 1000.0f,
+    std::optional<SceneHit> raycast(const GlobalPosition& origin, const UnitVec& direction, Distance maxDistance = Distance(1000.0),
                                     Entity ignore = {}, u32 layerMask = physics::kAllLayers);
     /// @brief Sweeps a sphere and returns the first entity it would touch.
-    std::optional<SceneHit> sweepSphere(const GlobalPosition& origin, f32 radius, const glm::vec3& direction,
-                                        f32 maxDistance = 1000.0f, Entity ignore = {}, u32 layerMask = physics::kAllLayers);
+    std::optional<SceneHit> sweepSphere(const GlobalPosition& origin, Length radius, const UnitVec& direction,
+                                        Distance maxDistance = Distance(1000.0), Entity ignore = {}, u32 layerMask = physics::kAllLayers);
     /// @brief Sweeps an oriented box and returns the first entity it would touch.
-    std::optional<SceneHit> sweepBox(const GlobalPosition& center, const glm::vec3& halfExtents, const glm::quat& rotation,
-                                     const glm::vec3& direction, f32 maxDistance = 1000.0f, Entity ignore = {},
+    std::optional<SceneHit> sweepBox(const GlobalPosition& center, const LengthVec& halfExtents, const Quat& rotation,
+                                     const UnitVec& direction, Distance maxDistance = Distance(1000.0), Entity ignore = {},
                                      u32 layerMask = physics::kAllLayers);
     /// @brief Sweeps a capsule (axis = local Y of `rotation`) and returns the first entity it would touch.
-    std::optional<SceneHit> sweepCapsule(const GlobalPosition& center, f32 radius, f32 halfHeight,
-                                         const glm::quat& rotation, const glm::vec3& direction,
-                                         f32 maxDistance = 1000.0f, Entity ignore = {},
+    std::optional<SceneHit> sweepCapsule(const GlobalPosition& center, Length radius, Length halfHeight,
+                                         const Quat& rotation, const UnitVec& direction,
+                                         Distance maxDistance = Distance(1000.0), Entity ignore = {},
                                          u32 layerMask = physics::kAllLayers);
     /// @brief Sweeps any shape and returns the first entity it would touch.
     std::optional<SceneHit> sweep(const physics::ShapeDesc& shape, const GlobalPosition& position,
-                                  const glm::quat& rotation, const glm::vec3& direction, f32 maxDistance = 1000.0f,
+                                  const Quat& rotation, const UnitVec& direction, Distance maxDistance = Distance(1000.0),
                                   Entity ignore = {}, u32 layerMask = physics::kAllLayers);
     /// @brief Sweeps any shape and returns every entity along the way, closest first.
     std::vector<SceneHit> sweepAll(const physics::ShapeDesc& shape, const GlobalPosition& position,
-                                   const glm::quat& rotation, const glm::vec3& direction, f32 maxDistance = 1000.0f,
+                                   const Quat& rotation, const UnitVec& direction, Distance maxDistance = Distance(1000.0),
                                    Entity ignore = {}, u32 layerMask = physics::kAllLayers);
     /// @brief Sweeps the entity's own collider from where it is now, ignoring itself.
     ///
     /// Answers "if I move this way, what do I hit first?". Requires a RigidBodyComponent.
-    std::optional<SceneHit> sweepEntity(Entity entity, const glm::vec3& direction, f32 maxDistance = 1000.0f,
+    std::optional<SceneHit> sweepEntity(Entity entity, const UnitVec& direction, Distance maxDistance = Distance(1000.0),
                                         u32 layerMask = physics::kAllLayers);
     /// @brief Every entity whose collider overlaps `shape` at this pose ("what is inside this area?").
     /// @param includeSensors Report sensor bodies too.
     std::vector<Entity> overlap(const physics::ShapeDesc& shape, const GlobalPosition& position,
-                                const glm::quat& rotation, Entity ignore = {}, u32 layerMask = physics::kAllLayers,
+                                const Quat& rotation, Entity ignore = {}, u32 layerMask = physics::kAllLayers,
                                 bool includeSensors = false);
     /// @brief Every entity whose collider overlaps a sphere.
-    std::vector<Entity> overlapSphere(const GlobalPosition& center, f32 radius, Entity ignore = {},
+    std::vector<Entity> overlapSphere(const GlobalPosition& center, Length radius, Entity ignore = {},
                                       u32 layerMask = physics::kAllLayers, bool includeSensors = false);
     /// @brief Every entity whose collider overlaps an oriented box.
-    std::vector<Entity> overlapBox(const GlobalPosition& center, const glm::vec3& halfExtents, const glm::quat& rotation,
+    std::vector<Entity> overlapBox(const GlobalPosition& center, const LengthVec& halfExtents, const Quat& rotation,
                                    Entity ignore = {}, u32 layerMask = physics::kAllLayers, bool includeSensors = false);
     /// @}
 
@@ -349,6 +397,19 @@ public:
 
 private:
     void stepPhysics(Duration dt);
+    // Streaming (SceneChunks.cpp).
+    i64 chunkSteps() const;
+    GlobalPosition chunkCorner(const ChunkCoord& c) const;
+    ChunkCoord chunkDelta(const GlobalPosition& p) const;
+    i64 chunkRing(const GlobalPosition& p) const;
+    void updateFocusChunk(const GlobalPosition& focus);
+    void updateChunks(Duration frame);
+    void loadChunks();
+    void finishChunk(const ChunkCoord& c, ChunkJob& job);
+    void cancelChunkLoads();
+    void unloadChunk(const ChunkCoord& c);
+    void resetChunks();
+    void updateDormancy();
     GlobalPosition currentFocus();
     void pushPhysicsFocus();
     void createBody(entt::entity e);
@@ -416,6 +477,22 @@ private:
     void recordStepPoses();
     std::optional<GlobalPosition> m_fixedOrigin;
     WorldSize m_worldSize;
+    ChunkSettings m_chunks;
+    ChunkSource m_chunkSource;
+    ChunkCoord m_focusChunk;
+    bool m_hasFocusChunk = false;
+    struct LoadedChunk {
+        Duration outFor; // out of the kept ring for this long
+    };
+    std::map<ChunkCoord, LoadedChunk> m_loadedChunks;
+    std::map<ChunkCoord, std::shared_ptr<ChunkJob>> m_pendingChunks; // prepared on a loader thread
+    std::unique_ptr<ChunkLoader> m_chunkLoader;                      // made when first needed
+    struct Dormant {
+        SpeedVec velocity;
+        AngleSpeedVec spin;
+    };
+    std::unordered_map<entt::entity, Dormant> m_dormantBodies;  // out of the physics engine
+    std::set<entt::entity> m_dormantCharacters;
     std::vector<std::pair<entt::entity, WorldWrapHit>> m_wrapHits; // reported after the update
     std::vector<std::pair<Entity, AnimationEventHit>> m_animationHits; // this update's animation events
     void dispatchAnimationEvents();

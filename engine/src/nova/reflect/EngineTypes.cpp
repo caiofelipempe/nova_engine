@@ -4,6 +4,7 @@
 
 #include "nova/scene/Animation.h"
 #include "nova/scene/AudioComponents.h"
+#include "nova/scene/Chunks.h"
 #include "nova/scene/Components.h"
 
 namespace nova::reflect::detail {
@@ -81,7 +82,7 @@ void registerEngineTypes() {
 
     type<CameraComponent>("Camera")
         .field("projection", &CameraComponent::projection, {.tooltip = "Orthographic: no perspective (sizes do not change with distance)"})
-        .field("fovY", &CameraComponent::fovY, {.min = 10.0f, .max = 120.0f, .degrees = true, .label = "Field of View"})
+        .field("fovY", &CameraComponent::fovY, {.min = 10.0f, .max = 120.0f, .label = "Field of View"})
         .field("orthoSize", &CameraComponent::orthoSize, {.speed = 0.1f, .tooltip = "Orthographic: height of the view (m)", .label = "Ortho Size"})
         .field("nearClip", &CameraComponent::nearClip, {.min = 0.001f, .max = 10.0f})
         .field("farClip", &CameraComponent::farClip, {.speed = 1.0f})
@@ -161,18 +162,23 @@ void registerEngineTypes() {
         .field("type", &JointComponent::type)
         .field("connected", &JointComponent::connected, {.tooltip = "The other body (needs a RigidBody); none = the world"})
         .field("anchor", &JointComponent::anchor, {.speed = 0.01f, .tooltip = "Pivot, in this entity's local space"})
-        .field("axis", &JointComponent::axis, {.speed = 0.01f, .tooltip = "Hinge axis / slider direction (local)"})
+        .field("axis", &JointComponent::axis, {.min = -1.0f, .max = 1.0f, .speed = 0.01f, .tooltip = "Hinge axis / slider direction (local)"})
         .field("connectedAnchor", &JointComponent::connectedAnchor,
                {.speed = 0.01f, .tooltip = "Distance: attachment on the other entity (local), or offset from here to the world point"})
         .field("limitsEnabled", &JointComponent::limitsEnabled, {.label = "Limits"})
-        .field("limitMin", &JointComponent::limitMin, {.speed = 0.1f, .tooltip = "Hinge: degrees; slider: meters"})
-        .field("limitMax", &JointComponent::limitMax, {.speed = 0.1f, .tooltip = "Hinge: degrees; slider: meters"})
+        .field("angleMin", &JointComponent::angleMin, {.min = -180.0f, .max = 0.0f, .tooltip = "Hinge: lowest angle (degrees)"})
+        .field("angleMax", &JointComponent::angleMax, {.min = 0.0f, .max = 180.0f, .tooltip = "Hinge: highest angle (degrees)"})
+        .field("limitMin", &JointComponent::limitMin, {.speed = 0.1f, .tooltip = "Slider: lowest position (m)"})
+        .field("limitMax", &JointComponent::limitMax, {.speed = 0.1f, .tooltip = "Slider: highest position (m)"})
         .field("minDistance", &JointComponent::minDistance, {.speed = 0.01f, .tooltip = "Distance joints (m); -1 = at start"})
         .field("maxDistance", &JointComponent::maxDistance, {.speed = 0.01f, .tooltip = "Distance joints (m); -1 = at start"})
         .field("springFrequency", &JointComponent::springFrequency, {.speed = 0.05f, .tooltip = "Distance joints: softness (Hz; 0 = rigid)"})
         .field("springDamping", &JointComponent::springDamping, {.min = 0.0f, .max = 1.0f})
         .field("motorMode", &JointComponent::motorMode)
-        .field("motorTarget", &JointComponent::motorTarget, {.speed = 0.1f, .tooltip = "Hinge: deg/s or degrees; slider: m/s or meters"})
+        .field("motorSpeed", &JointComponent::motorSpeed, {.speed = 1.0f, .tooltip = "Hinge velocity motor (deg/s)"})
+        .field("motorAngle", &JointComponent::motorAngle, {.speed = 0.5f, .tooltip = "Hinge position motor (degrees)"})
+        .field("motorVelocity", &JointComponent::motorVelocity, {.speed = 0.1f, .tooltip = "Slider velocity motor (m/s)"})
+        .field("motorPosition", &JointComponent::motorPosition, {.speed = 0.05f, .tooltip = "Slider position motor (m)"})
         .field("motorMaxForce", &JointComponent::motorMaxForce, {.speed = 1.0f, .tooltip = "Hinge: N·m; slider: N; 0 = unlimited"})
         .field("breakForce", &JointComponent::breakForce, {.speed = 1.0f, .tooltip = "N; 0 = unbreakable"})
         .field("breakTorque", &JointComponent::breakTorque, {.speed = 1.0f, .tooltip = "N·m; 0 = unbreakable"})
@@ -226,10 +232,13 @@ void registerEngineTypes() {
         .field("skin", &SkinComponent::skin, {.tooltip = "The skeleton, by reference (asset:<guid>#<index> for a model's skin)"})
         .component();
     type<RotatorComponent>("Rotator")
-        .field("axis", &RotatorComponent::axis, {.speed = 0.01f})
-        .field("speed", &RotatorComponent::speed, {.speed = 0.01f, .tooltip = "Radians per second"})
+        .field("axis", &RotatorComponent::axis, {.min = -1.0f, .max = 1.0f, .speed = 0.01f, .tooltip = "Direction (normalized when used)"})
+        .field("speed", &RotatorComponent::speed, {.speed = 1.0f, .tooltip = "Degrees per second"})
         .component();
 
+    type<StreamedComponent>("Streamed")
+        .field("unload", &StreamedComponent::unload, {.tooltip = "Unloaded with the chunk it is in (off: kept loaded)"})
+        .component();
     type<PrefabInstanceComponent>("PrefabInstance")
         .field("asset", &PrefabInstanceComponent::asset, {.readOnly = true, .tooltip = "GUID of the source asset"})
         .component()

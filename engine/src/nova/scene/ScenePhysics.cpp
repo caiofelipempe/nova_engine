@@ -20,11 +20,12 @@ u64 toUserData(entt::entity e) { return static_cast<u64>(entt::to_integral(e)); 
 entt::entity fromUserData(u64 v) { return static_cast<entt::entity>(static_cast<entt::id_type>(v)); }
 
 // Fixed point → the physics engine's floats.
-template <unsigned F>
-f32 fl(Fixed<F> v) { return toFloat(v); }
+template <typename Int, unsigned F, typename Tag>
+f32 fl(Fixed<Int, F, Tag> v) { return toFloat(v); }
+f32 fl(Angle a) { return a.radiansF(); }
 template <typename T>
-glm::vec3 fl(const FixedVec3<T>& v) { return v.toGlm(); }
-glm::quat fl(const FixedQuat& q) { return q.toGlm(); }
+glm::vec3 fl(const Vec3<T>& v) { return v.toGlm(); }
+glm::quat fl(const Quat& q) { return q.toGlm(); }
 // An offset in Q13.18 is a whole number of world steps: added to a position exactly.
 GlobalOffset steps(const LengthVec& v) { return GlobalOffset::fromFixed(v); }
 } // namespace
@@ -68,6 +69,8 @@ void Scene::stopSimulation() {
         jc.broken = false; // a new run starts whole
     }
     for (auto [e, rb] : m_registry.view<RigidBodyComponent>().each()) rb.body = {};
+    m_dormantBodies.clear();
+    m_dormantCharacters.clear();
     m_physics.reset();
     m_geometry.clear();
     m_warnedMeshOnDynamic.clear();
@@ -315,6 +318,7 @@ void Scene::syncBodies() {
 }
 
 void Scene::onRigidBodyDestroyed(entt::registry& registry, entt::entity e) {
+    m_dormantBodies.erase(e);
     auto& rb = registry.get<RigidBodyComponent>(e);
     if (m_physics && rb.body) {
         // Its joints go with it (the world destroys them too; forget the ids before they are reused).
@@ -367,7 +371,7 @@ void Scene::createCharacter(entt::entity e) {
     d.halfHeight = std::max(fl(cc.height) * 0.5f - d.radius, 0.0f);
     d.position = t.position + steps(cc.offset);
     d.rotation = fl(t.rotation);
-    d.maxSlopeAngle = glm::radians(fl(cc.maxSlope));
+    d.maxSlopeAngle = fl(cc.maxSlope);
     d.stepHeight = fl(cc.stepHeight);
     d.stickToFloor = fl(cc.stickToFloor);
     d.mass = fl(cc.mass);
@@ -382,6 +386,7 @@ void Scene::createCharacter(entt::entity e) {
 }
 
 void Scene::onCharacterDestroyed(entt::registry& registry, entt::entity e) {
+    m_dormantCharacters.erase(e);
     auto& cc = registry.get<CharacterControllerComponent>(e);
     if (m_physics && cc.character) m_physics->destroyCharacter(cc.character);
     cc.character = {};
@@ -391,7 +396,7 @@ void Scene::onCharacterDestroyed(entt::registry& registry, entt::entity e) {
 void Scene::syncCharacters() {
     for (auto [e, cc, t] : m_registry.view<CharacterControllerComponent, TransformComponent>().each()) {
         if (!cc.character) {
-            createCharacter(e);
+            if (!m_dormantCharacters.contains(e)) createCharacter(e);
             continue;
         }
         if (characterKey(cc) != cc.appliedKey) {
@@ -444,6 +449,8 @@ u64 jointKey(const JointComponent& j, const TransformComponent& t) {
     add(j.axis);
     add(j.connectedAnchor);
     add(j.limitsEnabled);
+    add(j.angleMin);
+    add(j.angleMax);
     add(j.limitMin);
     add(j.limitMax);
     add(j.minDistance);
@@ -459,8 +466,11 @@ u64 jointKey(const JointComponent& j, const TransformComponent& t) {
 physics::JointMotor motorOf(const JointComponent& j) {
     physics::JointMotor m;
     m.mode = j.motorMode;
-    // Hinges are edited in degrees, the physics works in radians.
-    m.target = j.type == physics::JointType::Hinge ? glm::radians(fl(j.motorTarget)) : fl(j.motorTarget);
+    // Hinges: an angular speed or an angle (radians for the physics); sliders: m/s or meters.
+    if (j.type == physics::JointType::Hinge)
+        m.target = j.motorMode == physics::JointMotorMode::Velocity ? j.motorSpeed.radiansPerSecondF() : fl(j.motorAngle);
+    else
+        m.target = j.motorMode == physics::JointMotorMode::Velocity ? fl(j.motorVelocity) : fl(j.motorPosition);
     m.maxForce = fl(j.motorMaxForce);
     return m;
 }
@@ -503,8 +513,10 @@ void Scene::createJoint(entt::entity e) {
     }
     const bool hinge = jc.type == physics::JointType::Hinge;
     d.limitsEnabled = jc.limitsEnabled;
-    d.limitMin = hinge ? glm::radians(fl(jc.limitMin)) : fl(jc.limitMin);
-    d.limitMax = hinge ? glm::radians(fl(jc.limitMax)) : fl(jc.limitMax);
+    // Half a turn reads as −180° signed: as an upper limit it is +180°.
+    const f32 angleMax = jc.angleMax == Angle::half() ? glm::pi<f32>() : fl(jc.angleMax);
+    d.limitMin = hinge ? fl(jc.angleMin) : fl(jc.limitMin);
+    d.limitMax = hinge ? angleMax : fl(jc.limitMax);
     d.minDistance = fl(jc.minDistance);
     d.maxDistance = fl(jc.maxDistance);
     d.springFrequency = fl(jc.springFrequency);
@@ -550,9 +562,10 @@ void Scene::syncJoints() {
 void Scene::stepPhysics(Duration dt) {
     activateWorld();
     pushPhysicsFocus(); // the float window follows the focus (the seam of the torus stays away from it)
+    updateDormancy(); // what is beyond the physics ring leaves the engine; what came near is back
     syncBodies(); // edits since last frame
     for (auto [e, rb] : m_registry.view<RigidBodyComponent>().each()) // gained a rigid body since last frame
-        if (!rb.body) createBody(e);
+        if (!rb.body && !m_dormantBodies.contains(e)) createBody(e);
     syncJoints();
     syncCharacters();
 
@@ -728,7 +741,7 @@ physics::BodyId Scene::bodyOf(Entity e) {
     if (!m_physics || !e.valid()) return {};
     auto* rb = e.tryGet<RigidBodyComponent>();
     if (!rb) return {};
-    if (!rb->body) createBody(e.handle());
+    if (!rb->body && !m_dormantBodies.contains(e.handle())) createBody(e.handle()); // dormant: stays out
     return rb->body;
 }
 
@@ -738,10 +751,30 @@ void Scene::addForce(Entity e, const ForceVec& force) {
 void Scene::addImpulse(Entity e, const ForceVec& impulse) {
     if (auto b = bodyOf(e)) m_physics->addImpulse(b, impulse.toGlm());
 }
+// A dormant body keeps its velocities in the scene: read and set there, applied when it wakes.
 void Scene::setLinearVelocity(Entity e, const SpeedVec& velocity) {
-    if (auto b = bodyOf(e)) m_physics->setLinearVelocity(b, velocity.toGlm());
+    if (auto it = e.valid() ? m_dormantBodies.find(e.handle()) : m_dormantBodies.end(); it != m_dormantBodies.end())
+        it->second.velocity = velocity;
+    else if (auto b = bodyOf(e))
+        m_physics->setLinearVelocity(b, velocity.toGlm());
 }
+void Scene::setAngularVelocity(Entity e, const AngleSpeedVec& velocity) {
+    if (auto it = e.valid() ? m_dormantBodies.find(e.handle()) : m_dormantBodies.end(); it != m_dormantBodies.end())
+        it->second.spin = velocity;
+    else if (physics::BodyId b = bodyOf(e))
+        m_physics->setAngularVelocity(b, velocity.toGlm());
+}
+
+AngleSpeedVec Scene::angularVelocity(Entity e) {
+    if (auto it = e.valid() ? m_dormantBodies.find(e.handle()) : m_dormantBodies.end(); it != m_dormantBodies.end())
+        return it->second.spin;
+    physics::BodyId b = bodyOf(e);
+    return b ? AngleSpeedVec(m_physics->angularVelocity(b)) : AngleSpeedVec();
+}
+
 SpeedVec Scene::linearVelocity(Entity e) {
+    if (auto it = e.valid() ? m_dormantBodies.find(e.handle()) : m_dormantBodies.end(); it != m_dormantBodies.end())
+        return it->second.velocity;
     auto b = bodyOf(e);
     return b ? SpeedVec(m_physics->linearVelocity(b)) : SpeedVec();
 }
@@ -776,7 +809,9 @@ u64 Scene::stateHash() {
         }
         if (m_registry.all_of<RigidBodyComponent>(e)) {
             const SpeedVec v = linearVelocity({e, this});
+            const AngleSpeedVec w = angularVelocity({e, this});
             mix(&v, sizeof(v));
+            mix(&w, sizeof(w));
         }
     }
     return h;
@@ -798,106 +833,107 @@ SceneHit Scene::toSceneHit(const physics::QueryHit& hit) {
     out.entity = Entity{fromUserData(hit.userData), this};
     if (!out.entity.valid()) out.entity = {};
     out.point = hit.point;
-    out.normal = hit.normal;
-    out.hitSurfaceNormal = hit.hitSurfaceNormal;
+    // The physics engine's floats, quantized where they enter the scene's API.
+    out.normal = UnitVec(hit.normal);
+    out.hitSurfaceNormal = UnitVec(hit.hitSurfaceNormal);
     out.sweptPoint = hit.sweptPoint;
-    out.sweptSurfaceNormal = hit.sweptSurfaceNormal;
-    out.distance = hit.distance;
+    out.sweptSurfaceNormal = UnitVec(hit.sweptSurfaceNormal);
+    out.distance = Distance(hit.distance);
     return out;
 }
 
-std::optional<SceneHit> Scene::raycast(const GlobalPosition& origin, const glm::vec3& direction, f32 maxDistance,
+std::optional<SceneHit> Scene::raycast(const GlobalPosition& origin, const UnitVec& direction, Distance maxDistance,
                                        Entity ignore, u32 layerMask) {
     if (!m_physics) return std::nullopt;
     physics::RaycastHit hit;
-    if (!m_physics->raycast(origin, direction, maxDistance, hit, filterIgnoring(ignore, layerMask))) return std::nullopt;
+    if (!m_physics->raycast(origin, direction.toGlm(), toFloat(maxDistance), hit, filterIgnoring(ignore, layerMask))) return std::nullopt;
     return toSceneHit(hit);
 }
 
 std::optional<SceneHit> Scene::sweep(const physics::ShapeDesc& shape, const GlobalPosition& position,
-                                     const glm::quat& rotation, const glm::vec3& direction, f32 maxDistance,
+                                     const Quat& rotation, const UnitVec& direction, Distance maxDistance,
                                      Entity ignore, u32 layerMask) {
     if (!m_physics) return std::nullopt;
     physics::SweepHit hit;
-    if (!m_physics->sweep(shape, position, rotation, direction, maxDistance, hit, filterIgnoring(ignore, layerMask)))
+    if (!m_physics->sweep(shape, position, rotation.toGlm(), direction.toGlm(), toFloat(maxDistance), hit, filterIgnoring(ignore, layerMask)))
         return std::nullopt;
     return toSceneHit(hit);
 }
 
 std::vector<SceneHit> Scene::sweepAll(const physics::ShapeDesc& shape, const GlobalPosition& position,
-                                      const glm::quat& rotation, const glm::vec3& direction, f32 maxDistance,
+                                      const Quat& rotation, const UnitVec& direction, Distance maxDistance,
                                       Entity ignore, u32 layerMask) {
     std::vector<SceneHit> out;
     if (!m_physics) return out;
     for (const auto& h :
-         m_physics->sweepAll(shape, position, rotation, direction, maxDistance, filterIgnoring(ignore, layerMask)))
+         m_physics->sweepAll(shape, position, rotation.toGlm(), direction.toGlm(), toFloat(maxDistance), filterIgnoring(ignore, layerMask)))
         out.push_back(toSceneHit(h));
     return out;
 }
 
-std::optional<SceneHit> Scene::sweepSphere(const GlobalPosition& origin, f32 radius, const glm::vec3& direction,
-                                           f32 maxDistance, Entity ignore, u32 layerMask) {
+std::optional<SceneHit> Scene::sweepSphere(const GlobalPosition& origin, Length radius, const UnitVec& direction,
+                                           Distance maxDistance, Entity ignore, u32 layerMask) {
     physics::ShapeDesc s;
     s.type = physics::ShapeType::Sphere;
-    s.radius = radius;
-    return sweep(s, origin, glm::quat(1, 0, 0, 0), direction, maxDistance, ignore, layerMask);
+    s.radius = toFloat(radius);
+    return sweep(s, origin, Quat::identity(), direction, maxDistance, ignore, layerMask);
 }
 
-std::optional<SceneHit> Scene::sweepBox(const GlobalPosition& center, const glm::vec3& halfExtents,
-                                        const glm::quat& rotation, const glm::vec3& direction, f32 maxDistance,
+std::optional<SceneHit> Scene::sweepBox(const GlobalPosition& center, const LengthVec& halfExtents,
+                                        const Quat& rotation, const UnitVec& direction, Distance maxDistance,
                                         Entity ignore, u32 layerMask) {
     physics::ShapeDesc s;
     s.type = physics::ShapeType::Box;
-    s.halfExtents = halfExtents;
+    s.halfExtents = halfExtents.toGlm();
     return sweep(s, center, rotation, direction, maxDistance, ignore, layerMask);
 }
 
-std::optional<SceneHit> Scene::sweepCapsule(const GlobalPosition& center, f32 radius, f32 halfHeight,
-                                            const glm::quat& rotation, const glm::vec3& direction, f32 maxDistance,
+std::optional<SceneHit> Scene::sweepCapsule(const GlobalPosition& center, Length radius, Length halfHeight,
+                                            const Quat& rotation, const UnitVec& direction, Distance maxDistance,
                                             Entity ignore, u32 layerMask) {
     physics::ShapeDesc s;
     s.type = physics::ShapeType::Capsule;
-    s.radius = radius;
-    s.halfHeight = halfHeight;
+    s.radius = toFloat(radius);
+    s.halfHeight = toFloat(halfHeight);
     return sweep(s, center, rotation, direction, maxDistance, ignore, layerMask);
 }
 
-std::optional<SceneHit> Scene::sweepEntity(Entity entity, const glm::vec3& direction, f32 maxDistance, u32 layerMask) {
+std::optional<SceneHit> Scene::sweepEntity(Entity entity, const UnitVec& direction, Distance maxDistance, u32 layerMask) {
     physics::BodyId body = bodyOf(entity);
     if (!body) return std::nullopt;
     physics::SweepHit hit;
     physics::QueryFilter f;
     f.layerMask = layerMask;
-    if (!m_physics->sweepBody(body, direction, maxDistance, hit, f)) return std::nullopt;
+    if (!m_physics->sweepBody(body, direction.toGlm(), toFloat(maxDistance), hit, f)) return std::nullopt;
     return toSceneHit(hit);
 }
 
 std::vector<Entity> Scene::overlap(const physics::ShapeDesc& shape, const GlobalPosition& position,
-                                   const glm::quat& rotation, Entity ignore, u32 layerMask, bool includeSensors) {
+                                   const Quat& rotation, Entity ignore, u32 layerMask, bool includeSensors) {
     std::vector<Entity> out;
     if (!m_physics) return out;
     physics::QueryFilter f = filterIgnoring(ignore, layerMask);
     f.includeSensors = includeSensors;
-    for (const physics::OverlapHit& h : m_physics->overlap(shape, position, rotation, f)) {
+    for (const physics::OverlapHit& h : m_physics->overlap(shape, position, rotation.toGlm(), f)) {
         Entity e{fromUserData(h.userData), this};
         if (e.valid()) out.push_back(e);
     }
     return out;
 }
 
-std::vector<Entity> Scene::overlapSphere(const GlobalPosition& center, f32 radius, Entity ignore, u32 layerMask,
+std::vector<Entity> Scene::overlapSphere(const GlobalPosition& center, Length radius, Entity ignore, u32 layerMask,
                                          bool includeSensors) {
     physics::ShapeDesc s;
     s.type = physics::ShapeType::Sphere;
-    s.radius = radius;
-    return overlap(s, center, glm::quat(1, 0, 0, 0), ignore, layerMask, includeSensors);
+    s.radius = toFloat(radius);
+    return overlap(s, center, Quat::identity(), ignore, layerMask, includeSensors);
 }
 
-std::vector<Entity> Scene::overlapBox(const GlobalPosition& center, const glm::vec3& halfExtents,
-                                      const glm::quat& rotation, Entity ignore, u32 layerMask, bool includeSensors) {
+std::vector<Entity> Scene::overlapBox(const GlobalPosition& center, const LengthVec& halfExtents,
+                                      const Quat& rotation, Entity ignore, u32 layerMask, bool includeSensors) {
     physics::ShapeDesc s;
     s.type = physics::ShapeType::Box;
-    s.halfExtents = halfExtents;
+    s.halfExtents = halfExtents.toGlm();
     return overlap(s, center, rotation, ignore, layerMask, includeSensors);
 }
 

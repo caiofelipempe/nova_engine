@@ -131,7 +131,7 @@ void roundTrip() {
     patrol.radius = 9.0f;
     patrol.route = "B-C";
     Entity cam = a.createEntity("Cam");
-    cam.add<CameraComponent>().fovY = glm::radians(75.0f);
+    cam.add<CameraComponent>().fovY = Angle::fromDegrees(75);
 
     const std::string json = serializeScene(a);
     CHECK(json.find("\"format\": \"nova.scene\"") != std::string::npos);
@@ -165,7 +165,7 @@ void roundTrip() {
         CHECK(s.radius == 9.0f && s.route == "B-C" && s.entity() == h); // attached to the right entity
     }
     Entity c = b.findEntity("Cam");
-    CHECK(c.valid() && std::abs(c.get<CameraComponent>().fovY - glm::radians(75.0f)) < 1e-5f);
+    CHECK(c.valid() && c.get<CameraComponent>().fovY == Angle::fromDegrees(75)); // exact: degrees in the file
 
     // Deterministic: serializing the loaded scene gives the same text.
     CHECK(serializeScene(b) == json);
@@ -270,19 +270,19 @@ void floatsShortAndExact() {
 // decimal that reads back to the same bits, edited state survives bit for bit.
 void fixedPointFields() {
     const reflect::TypeInfo* rb = reflect::types().find("RigidBody");
-    CHECK(rb->field("mass")->kind == reflect::FieldKind::Fixed && rb->field("mass")->fracBits == 16);
+    CHECK(rb->field("mass")->kind == reflect::FieldKind::Fixed && rb->field("mass")->fracBits == 14);
     const reflect::TypeInfo* box = reflect::types().find("BoxCollider");
     CHECK(box->field("halfExtents")->kind == reflect::FieldKind::FixedVec3 && box->field("halfExtents")->fracBits == 18);
     CHECK(box->field("rotation")->kind == reflect::FieldKind::FixedQuat);
     CHECK(reflect::types().find("Transform")->field("scale")->kind == reflect::FieldKind::FixedVec3);
     CHECK(reflect::types().find("Joint")->field("breakForce")->fracBits == 8);
-    CHECK(reflect::types().find("CharacterController")->field("velocity")->fracBits == 16);
+    CHECK(reflect::types().find("CharacterController")->field("velocity")->fracBits == 17);
 
     // Generic access through the reflection: exact values, nearest on write.
     RigidBodyComponent body;
     const reflect::FieldInfo& mass = *rb->field("mass");
     reflect::setFixedValue(mass, mass.in(&body), 12.3);
-    CHECK(body.mass == Scalar(12.3) && reflect::fixedValue(mass, mass.in(&body)) == toDouble(body.mass));
+    CHECK(body.mass == Mass(12.3) && reflect::fixedValue(mass, mass.in(&body)) == toDouble(body.mass));
 
     Scene a;
     Entity e = a.createEntity("Fx");
@@ -293,7 +293,7 @@ void fixedPointFields() {
     b.halfExtents = {0.1, 2.75, 1e-5};
     b.rotation = glm::angleAxis(0.7f, glm::normalize(glm::vec3(1, 2, 3)));
     e.transform().scale = {1.5, 0.2, 3};
-    e.transform().rotate(0.4f, {0, 1, 0});
+    e.transform().rotate(Angle::fromRadians(0.4), UnitVec(0.0, 1.0, 0.0));
     PhysicsSettings ps;
     ps.gravity = {0.0, -1.62, 0.0};
     a.setPhysicsSettings(ps);
@@ -314,7 +314,7 @@ void fixedPointFields() {
     u32 seed = 12345;
     for (int i = 0; i < 2000; ++i) {
         seed = seed * 1664525u + 1013904223u;
-        r.mass = Scalar::from_raw_value(static_cast<i32>(seed));
+        r.mass = Mass::from_raw_value(static_cast<i32>(seed));
         b.offset.x = Length::from_raw_value(static_cast<i32>(seed * 2654435761u));
         Scene d;
         CHECK(deserializeScene(d, serializeScene(a)));
@@ -458,8 +458,8 @@ void hierarchy() {
 
     // Offsets: read and set in the parent's frame (before its scale).
     const LocalTransform local = scene.localTransform(wheel);
-    CHECK(glm::length(local.position - glm::dvec3(2, 0, 1)) < 1e-6 && glm::length(local.scale - glm::dvec3(1.0)) < 1e-6);
-    scene.setLocalTransform(wheel, {glm::dvec3(0, 1, 0), glm::dquat(1, 0, 0, 0), glm::dvec3(1.0)});
+    CHECK(glm::length(local.position.toDouble() - glm::dvec3(2, 0, 1)) < 1e-5 && local.scale == ScaleVec(1.0, 1.0, 1.0));
+    scene.setLocalTransform(wheel, {GlobalLengthVec(0.0, 1.0, 0.0), Quat::identity(), ScaleVec(1.0, 1.0, 1.0)});
     CHECK(near(wheel.transform().position, {20, 2, 0}, 1e-3));
 
     // Moved on its own (a script, the gizmo): it keeps the new pose, and its offset from there.
@@ -480,7 +480,7 @@ void hierarchy() {
 
     // update() keeps them in step after scripts and built-in systems: a turning parent swings them.
     Entity hub = scene.createEntity("Hub");
-    hub.add<RotatorComponent>(glm::vec3(0, 1, 0), glm::half_pi<f32>()); // 90°/s
+    hub.add<RotatorComponent>(glm::vec3(0, 1, 0), AngleSpeed::fromDegreesPerSecond(90));
     Entity arm = scene.createEntity("Arm");
     arm.transform().position = {1, 0, 0};
     arm.setParent(hub);
@@ -496,7 +496,7 @@ void hierarchy() {
         Entity c = small.createEntity("C");
         c.transform().position = {-9, 0, 0}; // 2 m past the seam from P
         c.setParent(p);
-        CHECK(glm::length(small.localTransform(c).position - glm::dvec3(2, 0, 0)) < 1e-6);
+        CHECK(small.localTransform(c).position == GlobalLengthVec(2.0, 0.0, 0.0)); // exact: whole steps
         p.transform().position = {8, 0, 0};
         small.updateTransforms();
         CHECK(c.transform().position == GlobalPosition(10, 0, 0)); // ≡ −10
@@ -553,6 +553,68 @@ void hierarchy() {
     CHECK(near(b.transform().position, {6, 5, 5}));
 }
 
+// Offsets from parents in fixed point: exact, any size, stable.
+void hierarchyFixedPoint() {
+    Scene scene{"fixed"};
+    Entity parent = scene.createEntity("P");
+    parent.transform().position = {100, 0, 0};
+    parent.transform().setEulerDegrees({10, 35, -20});
+    parent.transform().scale = {2, 0.5, 3};
+    Entity child = scene.createEntity("C");
+    child.transform().position = {103.25, 1.5, -2};
+    child.transform().setEulerDegrees({0, 90, 0});
+    const TransformComponent placed = child.transform();
+    child.setParent(parent);
+    // Taking the offset and placing the child there again moves it by a few steps at most (each
+    // turn and division by a scale rounds once).
+    scene.setLocalTransform(child, scene.localTransform(child));
+    const GlobalOffset drift = child.transform().position - placed.position;
+    CHECK(std::abs(drift.x) <= 3 && std::abs(drift.y) <= 3 && std::abs(drift.z) <= 3);
+    // Placed from the same offset, it lands on the same bits: the parent going away and back
+    // brings it back exactly.
+    const TransformComponent before = child.transform();
+    const TransformComponent home = parent.transform();
+    for (int i = 0; i < 100; ++i) {
+        parent.transform().position = {100.0 + i * 3.7, i * 0.1, -i * 2.0};
+        parent.transform().rotate(Angle::fromDegrees(7), UnitVec(0.0, 1.0, 0.0));
+        scene.updateTransforms();
+    }
+    parent.transform() = home;
+    scene.updateTransforms();
+    CHECK(child.transform().position == before.position && child.transform().rotation == before.rotation &&
+          child.transform().scale == before.scale);
+    CHECK(std::abs(std::abs(toDouble(dot(child.transform().rotation, placed.rotation))) - 1.0) < 1e-8);
+
+    // A tiny parent scale: the offset (10 m / 0.001 = 10 km) still fits, and comes back exactly.
+    Entity small = scene.createEntity("Small");
+    small.transform().scale = {0.001, 0.001, 0.001};
+    Entity far = scene.createEntity("Far");
+    far.transform().position = {10, 0, 0};
+    far.setParent(small);
+    const f64 unscaled = 10.0 / toDouble(Scale(0.001)); // the scale as Q11.20 holds it
+    CHECK(std::abs(toDouble(scene.localTransform(far).position.x) - unscaled) < 1e-4);
+    small.transform().scale = {1, 1, 1};
+    scene.updateTransforms();
+    CHECK(near(far.transform().position, {unscaled, 0, 0}, 1e-4));
+    // A far offset from a minuscule scale (between 2⁴³ and 2⁴⁶ steps): no overflow, the right sign.
+    Entity speck = scene.createEntity("Speck");
+    speck.transform().scale = {1e-6, 1e-6, 1e-6};
+    Entity child100 = scene.createEntity("Child100");
+    child100.transform().position = {100, 0, 0};
+    child100.setParent(speck);
+    const f64 farLocal = 100.0 / toDouble(Scale(1e-6)); // ≈ 1.05·10⁸ m ≈ 2.7·10¹³ steps
+    CHECK(std::abs(toDouble(scene.localTransform(child100).position.x) - farLocal) / farLocal < 1e-9);
+    // A zero scale: the child sits on the parent, and returns when the scale does.
+    small.transform().scale = {0.001, 0.001, 0.001};
+    scene.updateTransforms();
+    small.transform().scale = {0, 0, 0};
+    scene.updateTransforms();
+    CHECK(near(far.transform().position, {0, 0, 0}, 1e-3));
+    small.transform().scale = {0.001, 0.001, 0.001};
+    scene.updateTransforms();
+    CHECK(near(far.transform().position, {10, 0, 0}, 1e-3));
+}
+
 void fullMaterials() {
     // The full material is saved with the scene: maps' strengths, alpha mode and cutoff, both sides.
     Scene scene;
@@ -602,6 +664,7 @@ int main() {
         {"uuids", uuids},
         {"full materials are saved (maps, alpha, double sided)", fullMaterials},
         {"hierarchy: follow, offsets, loops, saving, duplicate, prefabs, destroy", hierarchy},
+        {"hierarchy in fixed point: stable offsets, tiny and zero scales", hierarchyFixedPoint},
     };
     for (auto& [name, fn] : tests) {
         int before = g_failures;
