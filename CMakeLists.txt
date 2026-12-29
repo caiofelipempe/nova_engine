@@ -36,6 +36,11 @@ option(NOVA_SHADER_COMPILER  "Compile game shaders at runtime (shaderc), with ho
 # RenderSettings::wrapRepeat draws further laps of the world. OFF: each object at its copy nearest the
 # camera, with no extra shader code.
 option(NOVA_WRAP_RENDER_MODES "Choose how objects across the world seam are drawn (triangle / object / split / crop)" ON)
+# Trigonometry (math/Trig.h). ON: std::sin, std::atan2... in float, with the fixed-point values
+# converted on the way in and out. OFF: the engine's integer version, more precise and the same bits on
+# every compiler and platform. The standard library does not promise the same bits everywhere, so
+# lockstep and replays between different builds need OFF.
+option(NOVA_TRIG_STD "Trigonometry through the standard library, in float (not deterministic across platforms)" ON)
 
 if(NOT NOVA_RHI_VULKAN)
     message(FATAL_ERROR "At least one RHI backend is required (only Vulkan is implemented).")

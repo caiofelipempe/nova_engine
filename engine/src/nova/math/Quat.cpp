@@ -30,8 +30,8 @@ EulerAngles eulerFromQuat(const glm::dquat& q, EulerOrder order) {
     const f64 m31 = at(2, 0), m32 = at(2, 1), m33 = at(2, 2);
     // Q1.30 components carry ~1e-9 of error: closer to ±1 than that, the middle angle is ±90°.
     constexpr f64 kLock = 1.0 - 1e-9;
-    // The matrix is IEEE double (the same bits everywhere); the angles come from integer
-    // trigonometry (Trig.h), exact from those bits.
+    // The matrix is IEEE double (the same bits everywhere); the angles come from Trig.h:
+    // integer and exact from those bits, or the standard library in float (NOVA_TRIG_STD).
     EulerAngles e;
     switch (order) {
         case EulerOrder::XYZ:

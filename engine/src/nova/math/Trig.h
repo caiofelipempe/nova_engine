@@ -1,9 +1,19 @@
 #pragma once
 
 /// @file
-/// @brief Trigonometry of binary angles (Angle) and fixed-point values, in integers.
+/// @brief Trigonometry of binary angles (Angle) and fixed-point values.
 ///
-/// Every function here is integer arithmetic: the same inputs give the same bits on every compiler
+/// Two implementations, chosen by the CMake option **NOVA_TRIG_STD**.
+///
+/// **ON (default): the standard library, in float.** The fixed-point values are converted to float
+/// and go through `std::sin`, `std::cos`, `std::atan2`, `std::asin` and `std::acos`. Errors are those of
+/// float: ~6·10⁻⁸ in a sine, ~10⁻⁷ of an angle's size, and more in acos and asin near ±1 (acos cannot
+/// tell angles below ~0.02° from 0). The quadrant and the octant still come from the angle's bits, so
+/// multiples of 90° and the symmetries of sin and cos are exact. The standard library does not
+/// promise the same bits on every platform. Constant evaluation takes the integer version (the
+/// standard functions are not constexpr), so it may differ from run time in the low bits.
+///
+/// **OFF: integer arithmetic**, described below: the same inputs give the same bits on every compiler
 /// and platform, with no dependency on the standard library's `sin` or `atan2`.
 /// - **sin / cos:** the quadrant and the octant come from the angle's high bits (multiples of 90°
 ///   are exact, and sin(a) is cos(90° − a) bit for bit). Inside the octant, a Taylor polynomial
@@ -24,6 +34,10 @@
 #include <bit>
 #include <cmath>
 #include <type_traits>
+
+#ifndef NOVA_TRIG_STD
+#define NOVA_TRIG_STD 1
+#endif
 
 #if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
 #include <intrin.h>
@@ -107,8 +121,48 @@ constexpr u64 cosSeriesQ63(u64 z2) {
     for (u64 f : kCosFactors) r = kOneQ63 - mulQ63(mulQ63(z2, r), f);
     return r;
 }
+#if NOVA_TRIG_STD
+/// @brief Radians of `x` quarter turns × 2⁻³⁰, for the standard library.
+inline f32 octantRadians(u32 x) { return static_cast<f32>(static_cast<f64>(x) * (3.14159265358979323846 / 2147483648.0)); }
+/// @brief A float in [0, 1] in Q1.63 (through Q2.62: 1.0 would not fit a signed Q1.63).
+inline u64 q63OfFloat(f32 v) { return static_cast<u64>(static_cast<i64>(v * 4611686018427387904.0f)) << 1; }
+/// @brief The angle of a float in radians. Divided in float by the float 2π: the rounding of π cancels,
+///        and the float π, π/2 and π/4 give exactly 180°, 90° and 45°.
+inline Angle angleOfFloat(f32 radians) { return Angle::fromTurns(radians / 6.28318530717958647692f); }
+/// @brief A raw fixed-point value as float.
+inline f32 floatOfRaw(i64 raw, int f) { return static_cast<f32>(fromRawValue(raw, static_cast<unsigned>(f))); }
+/// @brief atan2 of two floats; (0, 0) gives 0 whatever the signs of the zeros (std::atan2 gives ±π for x = −0).
+inline Angle atan2F(f32 y, f32 x) { return y == 0.0f && x == 0.0f ? Angle() : angleOfFloat(std::atan2(y, x)); }
+#endif
+
+/// @brief sin of an angle of the first octant, `x` in [0, 2²⁹], in Q1.63.
+constexpr u64 sinOctantQ63(u32 x) {
+#if NOVA_TRIG_STD
+    if (!std::is_constant_evaluated()) // 45° itself takes the cosine: in float the two may differ in the last bit
+        return q63OfFloat(x == (u32(1) << 29) ? std::cos(octantRadians(x)) : std::sin(octantRadians(x)));
+#endif
+    u64 z2 = 0;
+    const u64 z = octantRadiansQ63(x, z2);
+    return sinSeriesQ63(z, z2);
+}
+/// @brief cos of an angle of the first octant, `x` in [0, 2²⁹], in Q1.63.
+constexpr u64 cosOctantQ63(u32 x) {
+#if NOVA_TRIG_STD
+    if (!std::is_constant_evaluated()) return q63OfFloat(std::cos(octantRadians(x)));
+#endif
+    u64 z2 = 0;
+    octantRadiansQ63(x, z2);
+    return cosSeriesQ63(z2);
+}
 /// @brief sin and cos of an angle of the first octant, `x` in [0, 2²⁹], in Q1.63.
 constexpr void sinCosOctantQ63(u32 x, u64& s, u64& c) {
+#if NOVA_TRIG_STD
+    if (!std::is_constant_evaluated()) {
+        s = sinOctantQ63(x);
+        c = cosOctantQ63(x);
+        return;
+    }
+#endif
     u64 z2 = 0;
     const u64 z = octantRadiansQ63(x, z2);
     s = sinSeriesQ63(z, z2);
@@ -150,16 +204,17 @@ constexpr i64 sinQ62(Angle a) {
     if (quadrant & 1) x = (u32(1) << 30) - x; // quadrants 1 and 3 read the quarter backwards
     // The first octant takes the sine series; the second mirrors it: cos(90° − x). The octant
     // boundary (45°) goes the way sinCosQ62() takes it, which reads the quarter forwards.
-    // (x = 2³⁰ is 90° itself: z² of 0 gives the cosine series 1, exactly.)
+    // (x = 2³⁰ is 90° itself: the cosine of 0 is 1, exactly.)
     const bool mirrored = (quadrant & 1) ? x >= (u32(1) << 29) : x > (u32(1) << 29);
-    u64 z2 = 0;
-    const u64 z = octantRadiansQ63(mirrored ? (u32(1) << 30) - x : x, z2);
-    const i64 v = static_cast<i64>(((mirrored ? cosSeriesQ63(z2) : sinSeriesQ63(z, z2)) + 1) >> 1);
+    const i64 v = static_cast<i64>(((mirrored ? cosOctantQ63((u32(1) << 30) - x) : sinOctantQ63(x)) + 1) >> 1);
     return quadrant >= 2 ? -v : v;
 }
 
-/// @brief A Q2.62 value rounded to Unit (Q1.30).
-constexpr Unit unitFromQ62(i64 v) { return fromRaw<Unit>(static_cast<i32>((v + (i64(1) << 31)) >> 32)); }
+/// @brief A Q2.62 value rounded to Unit (Q1.30), ties away from zero: −v gives exactly the opposite of v.
+constexpr Unit unitFromQ62(i64 v) {
+    const i64 r = ((v < 0 ? -v : v) + (i64(1) << 31)) >> 32;
+    return fromRaw<Unit>(static_cast<i32>(v < 0 ? -r : r));
+}
 
 /// @brief atan(2⁻ⁱ) in 2⁻⁴⁰ of a turn, rounded (i = 0 is exactly 1/8 turn).
 inline constexpr i64 kCordicAtan[] = {
@@ -176,6 +231,9 @@ constexpr u64 shiftBy(u64 v, int shift) { // left for shift > 0, right otherwise
 
 /// @brief Angle of the point (y·2^−fy, x·2^−fx): any two fixed-point values, the scales apart.
 constexpr Angle atan2Raw(i64 y, int fy, i64 x, int fx) {
+#if NOVA_TRIG_STD
+    if (!std::is_constant_evaluated()) return atan2F(floatOfRaw(y, fy), floatOfRaw(x, fx));
+#endif
     const bool yNeg = y < 0, xNeg = x < 0;
     u64 ay = yNeg ? 0 - static_cast<u64>(y) : static_cast<u64>(y);
     u64 ax = xNeg ? 0 - static_cast<u64>(x) : static_cast<u64>(x);
@@ -239,6 +297,12 @@ constexpr u64 isqrtRound(u64 v) {
 
 /// @brief asin (`cosine` false) or acos of raw·2^−f, clamped to [−1, 1].
 constexpr Angle asinAcosRaw(i64 raw, int f, bool cosine) {
+#if NOVA_TRIG_STD
+    if (!std::is_constant_evaluated()) {
+        const f32 v = floatOfRaw(raw, f), clamped = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+        return angleOfFloat(cosine ? std::acos(clamped) : std::asin(clamped));
+    }
+#endif
     if (f > 31) raw >>= (f - 31), f = 31; // v² must fit in 64 bits
     const u64 one = u64(1) << f, a = raw < 0 ? 0 - static_cast<u64>(raw) : static_cast<u64>(raw);
     if (a >= one) {
@@ -263,21 +327,29 @@ inline void rawOfDouble(f64 v, i64& raw, int& f) {
     }
 }
 
-/// @brief atan2 of two doubles, exact integer arithmetic from their bits.
+/// @brief atan2 of two doubles: in float, or in exact integer arithmetic from their bits.
 inline Angle atan2D(f64 y, f64 x) {
+#if NOVA_TRIG_STD
+    return atan2F(static_cast<f32>(y), static_cast<f32>(x));
+#else
     i64 ry, rx;
     int fy, fx;
     rawOfDouble(y, ry, fy);
     rawOfDouble(x, rx, fx);
     return atan2Raw(ry, fy, rx, fx);
+#endif
 }
 /// @brief asin of a double (clamped to [−1, 1]); √(1 − v²) as (1 − |v|)(1 + |v|), exact enough at ±1.
 inline Angle asinD(f64 v) {
     if (!(v == v)) return Angle();
     if (v >= 1.0) return Angle::quarter();
     if (v <= -1.0) return Angle::fromRaw(3u << 30);
+#if NOVA_TRIG_STD
+    return angleOfFloat(std::asin(static_cast<f32>(v)));
+#else
     const f64 a = std::abs(v);
     return atan2D(v, std::sqrt((1.0 - a) * (1.0 + a)));
+#endif
 }
 
 } // namespace detail

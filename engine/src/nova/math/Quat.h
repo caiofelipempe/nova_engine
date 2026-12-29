@@ -252,7 +252,7 @@ constexpr QuatT<T> nlerp(const QuatT<T>& a, const QuatT<T>& b, Unit t) {
 }
 
 /// @brief Spherical interpolation along the shortest arc: constant angular speed. `t` in [0, 1].
-///        All integer (Trig.h): the weights sin((1 − t)θ) / sin θ and sin(tθ) / sin θ come from
+///        Sines from Trig.h (integer or float): the weights sin((1 − t)θ) / sin θ and sin(tθ) / sin θ come from
 ///        Q2.62 sines and an exact division, the blend is fixed point.
 template <typename T>
 QuatT<T> slerp(const QuatT<T>& a, const QuatT<T>& b, Unit t) {

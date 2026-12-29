@@ -144,7 +144,7 @@ void euler() {
     // TransformComponent: stored as a quaternion, viewed and set as Euler in any order.
     TransformComponent t;
     t.setEulerDegrees({10, 20, 30}, EulerOrder::ZXY);
-    CHECK(glm::length(t.eulerDegrees(EulerOrder::ZXY) - glm::dvec3(10, 20, 30)) < 1e-6);
+    CHECK(glm::length(t.eulerDegrees(EulerOrder::ZXY) - glm::dvec3(10, 20, 30)) < (NOVA_TRIG_STD ? 1e-4 : 1e-6));
     t.rotation = Quat::identity();
     t.rotate(Angle::fromDegrees(90), UnitVec(0.0, 1.0, 0.0));
     t.rotateLocal(Angle::fromDegrees(90), UnitVec(1.0, 0.0, 0.0)); // then pitch up around its own X
@@ -176,7 +176,7 @@ void interpolation() {
         const glm::dquat got = slerp(p, q, t).toDouble();
         worst = std::max(worst, glm::length(got - (glm::dot(got, ref) < 0.0 ? -ref : ref)));
     }
-    CHECK(worst < 1e-8); // a few steps of Q1.30 (9.3e-10)
+    CHECK(worst < (NOVA_TRIG_STD ? 1e-6 : 1e-8)); // a few steps of float, or of Q1.30 (9.3e-10)
     // The same bits everywhere: a hash of slerp over fixed integer inputs, recorded once.
     u64 h = 1469598103934665603ull;
     u32 seed = 0x2545F491u;
@@ -192,7 +192,9 @@ void interpolation() {
         for (Unit c : {r.w, r.x, r.y, r.z}) h = (h ^ static_cast<u32>(c.raw_value())) * 1099511628211ull;
     }
     std::printf("  slerp hash: %016llx\n", static_cast<unsigned long long>(h));
+#if !NOVA_TRIG_STD // the standard library does not promise the bits
     CHECK(h == 0xba9f7580a0a9394full);
+#endif
     // nlerp: same path and endpoints, unit length, not constant speed.
     CHECK(sameRotation(nlerp(a, b, Unit(1)), b) && std::abs(glm::length(nlerp(a, b, Unit(0.5)).toDouble()) - 1.0) < 1e-8);
     CHECK(sameRotation(nlerp(a, b, Unit(0.5)), slerp(a, b, Unit(0.5)))); // the midpoint coincides
@@ -201,7 +203,7 @@ void interpolation() {
     CHECK(angleBetween(a, Quat::aroundX(Angle::half())).raw() == Angle::half().raw());
     // rotateTowards: limited steps, then exactly the target.
     const Quat step = rotateTowards(a, b, Angle::fromDegrees(10));
-    CHECK(std::abs(degreesBetween(a, step) - 10.0) < 1e-5);
+    CHECK(std::abs(degreesBetween(a, step) - 10.0) < (NOVA_TRIG_STD ? 1e-4 : 1e-5));
     CHECK(rotateTowards(a, b, Angle::fromDegrees(170)) == b);
     // Steps of 180° or more reach it (an Angle wraps: 270° is not −90°).
     CHECK(rotateTowards(a, b, Angle::fromDegrees(200)) == b && rotateTowards(a, b, Angle::fromDegrees(270)) == b);
@@ -210,7 +212,7 @@ void interpolation() {
     CHECK(rotateTowards(a, b, twoTurns, Duration::milliseconds(500).flicks()) == b);
     CHECK(rotateTowards(a, b, AngleSpeed::fromTurnsPerSecond(-0.5), Duration::seconds(1000).flicks()) == b);
     const Quat slow = rotateTowards(a, b, AngleSpeed::fromDegreesPerSecond(60), Duration::perSecond(6).flicks());
-    CHECK(std::abs(degreesBetween(a, slow) - 10.0) < 1e-5);
+    CHECK(std::abs(degreesBetween(a, slow) - 10.0) < (NOVA_TRIG_STD ? 1e-4 : 1e-5));
     CHECK(rotateTowards(a, b, twoTurns, 0) == a);
     TransformComponent t;
     t.rotateTowards(b, Angle::fromDegrees(10));

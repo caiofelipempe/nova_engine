@@ -7,7 +7,7 @@
       "hidden": true,
       "binaryDir": "${sourceDir}/build",
       "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-      "cacheVariables": { "NOVA_WRAP_RENDER_MODES": "ON" }
+      "cacheVariables": { "NOVA_WRAP_RENDER_MODES": "ON", "NOVA_TRIG_STD": "ON" }
     },
     {
       "name": "windows-vs2022",
@@ -27,6 +27,14 @@
       "cacheVariables": { "NOVA_WRAP_RENDER_MODES": "OFF" }
     },
     {
+      "name": "windows-vs2022-inttrig",
+      "displayName": "Windows x64 (Visual Studio 2022), integer trigonometry",
+      "description": "NOVA_TRIG_STD=OFF: integer sin, atan2... instead of the standard library in float: the same bits on every platform.",
+      "inherits": "windows-vs2022",
+      "binaryDir": "${sourceDir}/build-inttrig",
+      "cacheVariables": { "NOVA_TRIG_STD": "OFF" }
+    },
+    {
       "name": "ninja",
       "displayName": "Ninja Multi-Config (Linux / Windows dev prompt)",
       "inherits": "base",
@@ -37,12 +45,16 @@
     { "name": "debug",   "configurePreset": "windows-vs2022", "configuration": "Debug" },
     { "name": "release", "configurePreset": "windows-vs2022", "configuration": "Release" },
     { "name": "nowrap-debug", "configurePreset": "windows-vs2022-nowrap", "configuration": "Debug" },
+    { "name": "inttrig-debug", "configurePreset": "windows-vs2022-inttrig", "configuration": "Debug" },
+    { "name": "inttrig-release", "configurePreset": "windows-vs2022-inttrig", "configuration": "Release" },
     { "name": "ninja-debug",   "configurePreset": "ninja", "configuration": "Debug" },
     { "name": "ninja-release", "configurePreset": "ninja", "configuration": "Release" }
   ],
   "testPresets": [
     { "name": "debug",   "configurePreset": "windows-vs2022", "configuration": "Debug",   "output": { "outputOnFailure": true } },
     { "name": "release", "configurePreset": "windows-vs2022", "configuration": "Release", "output": { "outputOnFailure": true } },
-    { "name": "nowrap-debug", "configurePreset": "windows-vs2022-nowrap", "configuration": "Debug", "output": { "outputOnFailure": true } }
+    { "name": "nowrap-debug", "configurePreset": "windows-vs2022-nowrap", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "inttrig-debug", "configurePreset": "windows-vs2022-inttrig", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "inttrig-release", "configurePreset": "windows-vs2022-inttrig", "configuration": "Release", "output": { "outputOnFailure": true } }
   ]
 }

@@ -599,7 +599,12 @@ O `math/Fixed.h` e o `math/Rotation.h` saíram; no lugar:
 - **`AngleSpeed`**: tipo próprio, em voltas/s Q6.25 (±64 voltas/s ≈ 400 rad/s, passo 1,9×10⁻⁷ rad/s,
   dentro da regra dos 3,8 µm a 1 km). Só se constrói com a unidade (`fromDegreesPerSecond(90)`), e
   `angleTurned(speed, flicks)` integra exatamente.
-- **`math/Trig.h`**: seno, cosseno, tangente e inversas de `Angle` em aritmética inteira, sem a
+- **`math/Trig.h`**: seno, cosseno, tangente e inversas de `Angle`. Por padrão (opção de CMake
+  `NOVA_TRIG_STD=ON`) converte o ponto fixo para `float` e chama a biblioteca padrão (`std::sin`,
+  `std::atan2`...): erro de ~10⁻⁷, e `acos` não distingue de 0 ângulos abaixo de ~0,02°. O quadrante e
+  o octante vêm dos bits (múltiplos de 90° exatos), mas os mesmos bits entre plataformas não são
+  garantidos e os testes não conferem os hashes de referência. Expressões `constexpr` usam sempre a
+  versão inteira. Com `NOVA_TRIG_STD=OFF`, tudo é aritmética inteira, sem a
   biblioteca padrão: os mesmos bits em qualquer compilador e plataforma. O quadrante e o octante vêm
   dos bits do ângulo (múltiplos de 90° são exatos, e `sin(a)` é `cos(90° − a)` bit a bit); dentro do
   octante, um polinômio de Taylor em Q1.63 (erro de ~10⁻¹⁴) arredondado para `Unit`, que dá o valor
@@ -632,13 +637,14 @@ O que ainda passa por `double` (mistura da animação, a matriz dos ângulos de 
 de 8 km) é IEEE: soma, multiplicação, divisão e raiz dão os mesmos bits em qualquer lugar, desde que o
 compilador não funda operações (FMA) nem as reordene. A engine exige isso: `/fp:precise` no MSVC (que
 não contrai sem `/fp:contract`) e `-ffp-contract=off -fno-fast-math` no GCC e no Clang, como opções
-públicas de `NovaEngine`. A trigonometria não passa mais pela biblioteca padrão, que não garante os
-mesmos bits: `Trig.h` é inteira, e todo caminho da simulação passa por ela. O `slerp` (pesos de senos
+públicas de `NovaEngine`. A trigonometria só dá os mesmos bits em qualquer lugar com
+`NOVA_TRIG_STD=OFF`: aí `Trig.h` é inteira, e todo caminho da simulação passa por ela. No padrão (`ON`)
+esses mesmos caminhos usam a biblioteca padrão em `float`, que não garante isso. O `slerp` (pesos de senos
 em Q2.62 e uma divisão exata), o `toEuler` e o `lookAt` (atan2 e asin inteiros a partir dos bits do
 `double`), a interpolação das chaves de rotação da animação e o giro dos corpos kinematic entre os
 passos de um frame (antes `glm::slerp`, que chama `std::acos`) usam essa trigonometria.
 
-O teste `physics` confere dois hashes de estado de referência, iguais em Debug e Release:
+Com `NOVA_TRIG_STD=OFF`, o teste `physics` confere dois hashes de estado de referência, iguais em Debug e Release:
 - corpos soltos caindo e se empilhando;
 - os sistemas em volta deles: um pai que gira (Rotator) e tem escala, com filhos (um deles kinematic,
   empurrando caixas), uma hinge com motor de velocidade e um slider com motor de posição. Antes de
